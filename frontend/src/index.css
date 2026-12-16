@@ -1,0 +1,20 @@
+@import "tailwindcss";
+
+@theme {
+  --color-primary: #192862;
+  --color-primary-light: #273572;
+  --color-primary-dark: #10193f;
+  --color-secondary: #5c7fb8;
+  --color-surface: #f3f5f9;
+
+  --font-sans: "Segoe UI", system-ui, -apple-system, Roboto, sans-serif;
+}
+
+body {
+  @apply bg-surface text-slate-900 antialiased;
+  font-family: var(--font-sans);
+}
+
+#root {
+  min-height: 100svh;
+}

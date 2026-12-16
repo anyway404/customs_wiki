@@ -1,0 +1,101 @@
+package documents
+
+import (
+	"io/fs"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"time"
+)
+
+type Document struct {
+	Name       string    `json:"name"`
+	Path       string    `json:"path"`
+	Type       string    `json:"type"`
+	Customer   string    `json:"customer"`
+	Size       int64     `json:"size"`
+	ModifiedAt time.Time `json:"modifiedAt"`
+	Available  bool      `json:"available"`
+}
+
+var extensionTypes = map[string]string{
+	".pdf":  "pdf",
+	".docx": "word",
+	".doc":  "word",
+	".xlsx": "excel",
+	".xls":  "excel",
+	".eml":  "email",
+}
+
+func documentType(ext string) string {
+	if t, ok := extensionTypes[strings.ToLower(ext)]; ok {
+		return t
+	}
+	return "other"
+}
+
+// Windows file attribute flags relevant for OneDrive "Files On-Demand" placeholders.
+// A placeholder file exists as an entry on disk but its content has not been
+// downloaded locally; such files must not be reported as fully available.
+const (
+	fileAttributeOffline            = 0x00001000
+	fileAttributeRecallOnDataAccess = 0x00400000
+)
+
+func isCloudPlaceholder(path string) bool {
+	pointer, err := syscall.UTF16PtrFromString(path)
+	if err != nil {
+		return false
+	}
+	attrs, err := syscall.GetFileAttributes(pointer)
+	if err != nil {
+		return false
+	}
+	return attrs&fileAttributeOffline != 0 || attrs&fileAttributeRecallOnDataAccess != 0
+}
+
+// ScanFolder walks root recursively and returns metadata for every regular
+// file found. The first path segment below root is used as the "customer"
+// grouping, matching the convention of one subfolder per customer.
+// Unreadable entries are skipped rather than aborting the whole scan, so a
+// single broken file never blocks the rest of the archive from being shown.
+func ScanFolder(root string) ([]Document, error) {
+	var docs []Document
+
+	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return nil
+		}
+		if d.IsDir() {
+			return nil
+		}
+
+		info, err := d.Info()
+		if err != nil {
+			return nil
+		}
+
+		rel, err := filepath.Rel(root, path)
+		if err != nil {
+			return nil
+		}
+
+		customer := "Unbekannt"
+		if parts := strings.Split(rel, string(filepath.Separator)); len(parts) > 1 {
+			customer = parts[0]
+		}
+
+		docs = append(docs, Document{
+			Name:       d.Name(),
+			Path:       filepath.ToSlash(path),
+			Type:       documentType(filepath.Ext(d.Name())),
+			Customer:   customer,
+			Size:       info.Size(),
+			ModifiedAt: info.ModTime(),
+			Available:  !isCloudPlaceholder(path),
+		})
+		return nil
+	})
+
+	return docs, err
+}
