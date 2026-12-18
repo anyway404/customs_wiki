@@ -5,10 +5,17 @@ frontend/dist
 npm-debug.log*
 node_modules
 
-# Go build artifacts
-backend/*.exe
+# Build and deploy artifacts: the EXE is built by build.ps1 into release/
+# and copied to OneDrive by hand, so no build output belongs in the repo.
+*.exe
+*.exe~
 backend/web/dist
 /release/
+/deploy/
+*.zip
+*.7z
+*.msi
+*.part
 
 # Generated/local data
 backend/data/
