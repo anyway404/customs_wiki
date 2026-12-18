@@ -25,14 +25,20 @@ func Path() (string, error) {
 	return filepath.Join(dir, "customswiki.db"), nil
 }
 
-// Open opens (and if necessary creates) the SQLite database and applies the
-// schema migrations.
+// Open opens (and if necessary creates) the local SQLite database and
+// applies the schema migrations.
 func Open() (*sql.DB, error) {
 	path, err := Path()
 	if err != nil {
 		return nil, fmt.Errorf("db path: %w", err)
 	}
+	return OpenAt(path)
+}
 
+// OpenAt opens (and if necessary creates) the SQLite database at path and
+// applies the schema migrations. Besides the local database it is used for
+// copies of the published database, which may come from an older version.
+func OpenAt(path string) (*sql.DB, error) {
 	database, err := sql.Open("sqlite", path)
 	if err != nil {
 		return nil, fmt.Errorf("db open: %w", err)
@@ -191,6 +197,12 @@ func migrate(database *sql.DB) error {
 			errors INTEGER NOT NULL,
 			deleted INTEGER NOT NULL,
 			error TEXT
+		)`,
+		// Key/value state of this database copy, e.g. which published
+		// version it is based on (see internal/publish).
+		`CREATE TABLE IF NOT EXISTS sync_state (
+			key TEXT PRIMARY KEY,
+			value TEXT NOT NULL
 		)`,
 	}
 

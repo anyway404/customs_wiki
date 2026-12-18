@@ -152,21 +152,22 @@ func (m *Manager) Release() error {
 	return nil
 }
 
-// Maintain is called periodically. While this machine holds the lock it
-// renews it, unless there was no edit for idleAfter: then it releases it,
-// so an app left open after editing doesn't block everyone else.
-func (m *Manager) Maintain(idleAfter time.Duration) error {
+// RenewUnlessIdle is called periodically. While this machine holds the lock
+// and edited within idleAfter, it renews the lock. Otherwise it leaves the
+// lock alone and reports idle, so the caller can finish the editing session
+// (publish, then Release) and an app left open doesn't block everyone else.
+func (m *Manager) RenewUnlessIdle(idleAfter time.Duration) (idle bool, err error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
 	holder, err := m.readValid()
 	if err != nil || holder == nil || !holder.isSameOwner(m.self) {
-		return err
+		return false, err
 	}
 	if m.now().Sub(m.lastActivity) >= idleAfter {
-		return os.Remove(m.path)
+		return true, nil
 	}
-	return m.write(holder.AcquiredAt)
+	return false, m.write(holder.AcquiredAt)
 }
 
 // readValid returns the holder of a valid lock, or nil if there is no lock

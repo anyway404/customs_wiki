@@ -205,9 +205,14 @@ func extractContent(root string, doc documents.Document) (content string, conten
 	return text, ""
 }
 
-// isUnchanged reports whether doc's size, modification time, and
-// availability already match the indexed row, so unchanged files skip
-// re-extraction on every run.
+// isUnchanged reports whether doc's size and modification time already match
+// the indexed row, so unchanged files skip re-extraction on every run.
+//
+// Availability only matters in one direction: a placeholder that has been
+// downloaded since is re-indexed to extract its text. A file that turned into
+// a placeholder (OneDrive freed the space, or the row was adopted from a
+// colleague's published database, who had the file locally) keeps its row,
+// since re-indexing would replace the extracted text with nothing.
 func isUnchanged(db *sql.DB, doc documents.Document) (bool, error) {
 	var size int64
 	var modifiedAt string
@@ -220,7 +225,9 @@ func isUnchanged(db *sql.DB, doc documents.Document) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	return size == doc.Size && modifiedAt == formatTime(doc.ModifiedAt) && available == boolToInt(doc.Available), nil
+	sameFile := size == doc.Size && modifiedAt == formatTime(doc.ModifiedAt)
+	newlyDownloaded := doc.Available && available == 0
+	return sameFile && !newlyDownloaded, nil
 }
 
 // removeMissing deletes indexed rows whose file no longer showed up in the

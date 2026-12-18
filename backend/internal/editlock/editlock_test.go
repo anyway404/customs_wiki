@@ -105,7 +105,7 @@ func TestReleaseOnlyRemovesOwnLock(t *testing.T) {
 	mustAcquire(t, ben)
 }
 
-func TestMaintainRenewsWhileActiveAndReleasesWhenIdle(t *testing.T) {
+func TestRenewUnlessIdle(t *testing.T) {
 	anna, ben, clock := twoMachines(t)
 	const idleAfter = 15 * time.Minute
 
@@ -115,17 +115,44 @@ func TestMaintainRenewsWhileActiveAndReleasesWhenIdle(t *testing.T) {
 	for elapsed := time.Duration(0); elapsed < StaleAfter+time.Minute; elapsed += 2 * time.Minute {
 		clock.advance(2 * time.Minute)
 		mustAcquire(t, anna) // an edit
-		if err := anna.Maintain(idleAfter); err != nil {
-			t.Fatal(err)
+		if idle, err := anna.RenewUnlessIdle(idleAfter); err != nil || idle {
+			t.Fatalf("RenewUnlessIdle = %v, %v; want active", idle, err)
 		}
 	}
 	assertHeldBy(t, ben.Acquire(), "anna")
 
-	clock.advance(idleAfter)
-	if err := anna.Maintain(idleAfter); err != nil {
+	// No more edits: renewed every minute, like the app does, until idle is
+	// reported; the lock stays valid until the caller releases it.
+	minutes := 0
+	for {
+		clock.advance(time.Minute)
+		minutes++
+		idle, err := anna.RenewUnlessIdle(idleAfter)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if idle {
+			break
+		}
+	}
+	if minutes != int(idleAfter/time.Minute) {
+		t.Fatalf("idle after %d minutes; want %v", minutes, idleAfter)
+	}
+	assertHeldBy(t, ben.Acquire(), "anna")
+
+	if err := anna.Release(); err != nil {
 		t.Fatal(err)
 	}
 	mustAcquire(t, ben)
+}
+
+func TestRenewUnlessIdleIgnoresOtherHolder(t *testing.T) {
+	anna, ben, _ := twoMachines(t)
+
+	mustAcquire(t, anna)
+	if idle, err := ben.RenewUnlessIdle(time.Minute); err != nil || idle {
+		t.Fatalf("RenewUnlessIdle (ben) = %v, %v; want not idle, no error", idle, err)
+	}
 }
 
 func TestAcquireKeepsOriginalAcquiredAt(t *testing.T) {

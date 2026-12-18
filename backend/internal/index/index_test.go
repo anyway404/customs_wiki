@@ -5,8 +5,10 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"customswiki/internal/db"
+	"customswiki/internal/documents"
 )
 
 // openTestDB opens a fresh database in a temp folder: db.Open places it in
@@ -100,6 +102,36 @@ func TestMigrateAbsolutePathsKeepsMetadata(t *testing.T) {
 	database.QueryRow(`SELECT COUNT(*) FROM documents`).Scan(&count)
 	if count != 1 {
 		t.Errorf("%d Dokumente im Index; want 1 (alte Wurzel entfernt)", count)
+	}
+}
+
+func TestIsUnchangedAvailability(t *testing.T) {
+	database := openTestDB(t)
+	modified := time.Date(2026, 12, 1, 8, 0, 0, 0, time.UTC)
+	_, err := database.Exec(`INSERT INTO documents (path, name, type, customer, size, modified_at, available, content)
+		VALUES ('Kunde/a.pdf', 'a.pdf', 'pdf', 'Kunde', 10, ?, 1, 'Volltext'),
+		       ('Kunde/b.pdf', 'b.pdf', 'pdf', 'Kunde', 10, ?, 0, NULL)`,
+		formatTime(modified), formatTime(modified))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cases := []struct {
+		name string
+		doc  documents.Document
+		want bool
+	}{
+		{"indexiert, jetzt Platzhalter: Volltext behalten", documents.Document{Path: "Kunde/a.pdf", Size: 10, ModifiedAt: modified, Available: false}, true},
+		{"indexiert, weiterhin lokal", documents.Document{Path: "Kunde/a.pdf", Size: 10, ModifiedAt: modified, Available: true}, true},
+		{"Platzhalter, jetzt heruntergeladen: neu indexieren", documents.Document{Path: "Kunde/b.pdf", Size: 10, ModifiedAt: modified, Available: true}, false},
+		{"Datei geaendert", documents.Document{Path: "Kunde/a.pdf", Size: 11, ModifiedAt: modified, Available: false}, false},
+		{"unbekannte Datei", documents.Document{Path: "Kunde/neu.pdf", Size: 10, ModifiedAt: modified, Available: true}, false},
+	}
+	for _, c := range cases {
+		got, err := isUnchanged(database, c.doc)
+		if err != nil || got != c.want {
+			t.Errorf("%s: isUnchanged = %v, %v; want %v", c.name, got, err, c.want)
+		}
 	}
 }
 
