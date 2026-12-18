@@ -314,16 +314,34 @@ func clearMissing(db *sql.DB, path string) error {
 // MoveToCustomer moves a document's file into another customer's folder and
 // updates its row in place, so its id, and with it the tags, description and
 // wiki links, stay attached. It returns the new relative path.
+//
+// A hidden row (file missing) at the destination blocks the move like an
+// existing file: its metadata belongs to another document. If the row can't
+// be updated, the file is moved back, so file and index stay in step.
 func MoveToCustomer(db *sql.DB, root, path, customerFolder string) (string, error) {
 	mu.Lock()
 	defer mu.Unlock()
 
-	newPath, err := documents.MoveToCustomer(root, path, customerFolder)
-	if err != nil {
+	newPath, err := documents.MoveDestination(root, path, customerFolder)
+	if err != nil || newPath == path {
+		return newPath, err
+	}
+	var taken bool
+	if err := db.QueryRow(`SELECT EXISTS(SELECT 1 FROM documents WHERE path = ?)`, newPath).Scan(&taken); err != nil {
+		return "", err
+	}
+	if taken {
+		return "", documents.ErrDestinationExists
+	}
+
+	if err := documents.Move(root, path, newPath); err != nil {
 		return "", err
 	}
 	if _, err := db.Exec(`UPDATE documents SET path = ?, customer = ? WHERE path = ?`, newPath, customerFolder, path); err != nil {
-		return "", fmt.Errorf("Dokument verschoben, Index konnte nicht angepasst werden: %w", err)
+		if moveBackErr := documents.Move(root, newPath, path); moveBackErr != nil {
+			return "", fmt.Errorf("Index konnte nicht angepasst werden (%v), Datei konnte nicht zurueckverschoben werden: %w", err, moveBackErr)
+		}
+		return "", fmt.Errorf("Index konnte nicht angepasst werden, Dokument nicht verschoben: %w", err)
 	}
 	return newPath, nil
 }

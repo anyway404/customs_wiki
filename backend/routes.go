@@ -21,7 +21,7 @@ func newRouter(database *sql.DB, session *editSession, addr, dbPath, appDir stri
 
 	mux.HandleFunc("/api/health", handleHealth(dbPath, appDir))
 
-	mux.HandleFunc("/api/documents/open", handleOpenDocument)
+	mux.HandleFunc("/api/documents/open", handleOpenDocument(database))
 	mux.HandleFunc("/api/index/run", handleRunIndex(database, session))
 	mux.HandleFunc("/api/index/status", handleIndexStatus(database))
 	mux.HandleFunc("/api/search", handleSearch(database))

@@ -4,6 +4,8 @@ import (
 	"database/sql"
 	"errors"
 	"strings"
+
+	"customswiki/internal/db"
 )
 
 // Tag is a reusable label that can be attached to documents.
@@ -125,19 +127,21 @@ func Delete(db *sql.DB, id int64) error {
 }
 
 // AssignToDocument replaces documentID's tag associations with exactly
-// tagIDs.
-func AssignToDocument(db *sql.DB, documentID int64, tagIDs []int64) error {
-	if _, err := db.Exec(`DELETE FROM document_tags WHERE document_id = ?`, documentID); err != nil {
-		return err
-	}
-	for _, tagID := range tagIDs {
-		if _, err := db.Exec(
-			`INSERT OR IGNORE INTO document_tags (document_id, tag_id) VALUES (?, ?)`, documentID, tagID,
-		); err != nil {
+// tagIDs, completely or not at all.
+func AssignToDocument(database *sql.DB, documentID int64, tagIDs []int64) error {
+	return db.InTx(database, func(tx *sql.Tx) error {
+		if _, err := tx.Exec(`DELETE FROM document_tags WHERE document_id = ?`, documentID); err != nil {
 			return err
 		}
-	}
-	return nil
+		for _, tagID := range tagIDs {
+			if _, err := tx.Exec(
+				`INSERT OR IGNORE INTO document_tags (document_id, tag_id) VALUES (?, ?)`, documentID, tagID,
+			); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 // List returns every known tag, alphabetically, with how many documents

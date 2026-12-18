@@ -35,10 +35,6 @@ const (
 	DatabaseFileName = "customswiki.db"
 	// InfoFileName describes the published snapshot.
 	InfoFileName = "veroeffentlichung.json"
-
-	// DefaultDelay collects changes made in quick succession (several tags,
-	// an upload with description) into one publication.
-	DefaultDelay = 30 * time.Second
 )
 
 // ErrNotSynced means the published description already announces a version
@@ -92,7 +88,8 @@ type Status struct {
 	LastError string `json:"lastError,omitempty"`
 }
 
-// Publisher publishes the local database and adopts published ones.
+// Publisher publishes the local database and adopts published ones. When to
+// publish is up to the caller, which also holds the edit lock while doing so.
 type Publisher struct {
 	database  *sql.DB
 	infoPath  string
@@ -100,10 +97,8 @@ type Publisher struct {
 	workDir   string
 	user      string
 	machine   string
-	delay     time.Duration
 	now       func() time.Time
 	mu        sync.Mutex
-	timer     *time.Timer
 	lastError error
 }
 
@@ -118,7 +113,6 @@ func New(database *sql.DB, sharedDir, workDir, user, machine string) *Publisher 
 		workDir:  workDir,
 		user:     user,
 		machine:  machine,
-		delay:    DefaultDelay,
 		now:      time.Now,
 	}
 }
@@ -177,34 +171,21 @@ func (p *Publisher) Refresh() (adopted bool, err error) {
 	return true, p.adopt(*published)
 }
 
-// MarkChanged records that the local database has unpublished changes and
-// schedules a publication after the delay, restarting it on every change.
+// MarkChanged records that the local database has unpublished changes.
 func (p *Publisher) MarkChanged() error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-
-	if err := markPending(p.database); err != nil {
-		return err
-	}
-	p.scheduleLocked()
-	return nil
+	return markPending(p.database)
 }
 
-// ScheduleIfPending schedules a publication if the local database has
-// unpublished changes, e.g. left over from an app that was closed before it
-// could publish.
-func (p *Publisher) ScheduleIfPending() error {
+// HasPending reports whether the local database has unpublished changes,
+// e.g. left over from an app that was closed before it could publish.
+func (p *Publisher) HasPending() (bool, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
 	local, err := loadState(p.database)
-	if err != nil {
-		return err
-	}
-	if local.pending {
-		p.scheduleLocked()
-	}
-	return nil
+	return local.pending, err
 }
 
 // PublishPending publishes right away if there are unpublished changes.
@@ -242,7 +223,6 @@ func (p *Publisher) DiscardLocalChanges() error {
 	if !isConflict(published, local) {
 		return ErrNoConflict
 	}
-	p.stopTimerLocked()
 	return p.adopt(*published)
 }
 
@@ -289,13 +269,6 @@ func (p *Publisher) Restore(snapshot io.Reader) error {
 	return p.publishLocked(false)
 }
 
-// Stop cancels a scheduled publication.
-func (p *Publisher) Stop() {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.stopTimerLocked()
-}
-
 // compareLocked reads the published state (nil if none) and the local one.
 func (p *Publisher) compareLocked() (*Info, localState, error) {
 	published, err := readInfo(p.infoPath)
@@ -307,22 +280,6 @@ func (p *Publisher) compareLocked() (*Info, localState, error) {
 		return nil, localState{}, err
 	}
 	return published, local, nil
-}
-
-func (p *Publisher) scheduleLocked() {
-	p.stopTimerLocked()
-	p.timer = time.AfterFunc(p.delay, func() {
-		if err := p.PublishPending(); err != nil {
-			log.Printf("Automatische Veroeffentlichung fehlgeschlagen: %v", err)
-		}
-	})
-}
-
-func (p *Publisher) stopTimerLocked() {
-	if p.timer != nil {
-		p.timer.Stop()
-		p.timer = nil
-	}
 }
 
 func (p *Publisher) publishLocked(force bool) (err error) {
@@ -354,7 +311,6 @@ func (p *Publisher) publishLocked(force bool) (err error) {
 		return err
 	}
 
-	p.stopTimerLocked()
 	log.Printf("Datenbank veroeffentlicht (Version %s)", info.Version)
 	return nil
 }
@@ -412,7 +368,6 @@ func (p *Publisher) adopt(published Info) error {
 		return fmt.Errorf("Veroeffentlichten Stand uebernehmen: %w", err)
 	}
 
-	p.stopTimerLocked()
 	p.lastError = nil
 	log.Printf("Veroeffentlichten Stand uebernommen (Version %s von %s)", published.Version, published.User)
 	return saveState(p.database, localState{version: published.Version})

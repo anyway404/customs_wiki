@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
-	"time"
 
 	"customswiki/internal/db"
 )
@@ -29,8 +28,6 @@ func newMachine(t *testing.T, sharedDir, user string) *machine {
 	t.Cleanup(func() { database.Close() })
 
 	publisher := New(database, sharedDir, workDir, user, "PC-"+user)
-	publisher.delay = time.Hour // tests publish explicitly
-	t.Cleanup(publisher.Stop)
 	return &machine{db: database, publisher: publisher}
 }
 

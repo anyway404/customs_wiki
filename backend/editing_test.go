@@ -20,11 +20,15 @@ func newTestSession(t *testing.T, appDir, user string) *editSession {
 	}
 	t.Cleanup(func() { database.Close() })
 
-	session := &editSession{
-		lock:      editlock.New(appDir, user, "PC-"+user),
-		publisher: publish.New(database, appDir, workDir, user, "PC-"+user),
-	}
-	t.Cleanup(session.publisher.Stop)
+	session := newEditSession(
+		editlock.New(appDir, user, "PC-"+user),
+		publish.New(database, appDir, workDir, user, "PC-"+user),
+	)
+	t.Cleanup(func() {
+		session.mu.Lock()
+		defer session.mu.Unlock()
+		session.stopPublishTimerLocked()
+	})
 	return session
 }
 
@@ -55,12 +59,16 @@ func TestRequireEditSession(t *testing.T) {
 		t.Fatal("lock taken by a request that changes nothing")
 	}
 
-	// A failed change takes the lock but leaves nothing to publish.
+	// A refused change leaves nothing to publish and doesn't keep the lock
+	// it took, so it doesn't block colleagues.
 	if code := serve(requireEditSession(anna, respondWith(http.StatusBadRequest)), http.MethodPost); code != http.StatusBadRequest {
 		t.Fatalf("status %d; want 400", code)
 	}
 	if status, _ := anna.publisher.Status(); status.Pending {
-		t.Fatal("failed change marked as pending")
+		t.Fatal("refused change marked as pending")
+	}
+	if status, _ := anna.lock.Status(); status.Holder != nil {
+		t.Fatal("refused change kept the lock")
 	}
 
 	// A successful change is marked for publishing.
@@ -69,6 +77,12 @@ func TestRequireEditSession(t *testing.T) {
 	}
 	if status, _ := anna.publisher.Status(); !status.Pending {
 		t.Fatal("successful change not marked as pending")
+	}
+
+	// Within the session, a refused change keeps the lock.
+	serve(requireEditSession(anna, respondWith(http.StatusBadRequest)), http.MethodPost)
+	if status, _ := anna.lock.Status(); !status.Mine {
+		t.Fatal("refused change ended the running session")
 	}
 
 	// Meanwhile a colleague can't change anything.
@@ -83,5 +97,52 @@ func TestRequireEditSession(t *testing.T) {
 	}
 	if code := serve(requireEditSession(ben, respondWith(http.StatusOK)), http.MethodPut); code != http.StatusOK {
 		t.Fatalf("colleague after end: status %d; want 200", code)
+	}
+}
+
+func TestServerErrorIsMarkedForPublishing(t *testing.T) {
+	anna := newTestSession(t, t.TempDir(), "anna")
+
+	// A request that failed halfway may have changed data: publish it.
+	if code := serve(requireEditSession(anna, respondWith(http.StatusInternalServerError)), http.MethodPost); code != http.StatusInternalServerError {
+		t.Fatalf("status %d; want 500", code)
+	}
+	if status, _ := anna.publisher.Status(); !status.Pending {
+		t.Fatal("server error not marked as pending")
+	}
+}
+
+func TestPublishLeftoversWhenLockIsFree(t *testing.T) {
+	appDir := t.TempDir()
+	anna := newTestSession(t, appDir, "anna")
+	if err := anna.publisher.MarkChanged(); err != nil {
+		t.Fatal(err)
+	}
+
+	anna.publishLeftovers()
+
+	if status, _ := anna.publisher.Status(); status.Pending {
+		t.Fatal("leftover changes not published")
+	}
+	if status, _ := anna.lock.Status(); status.Holder != nil {
+		t.Fatal("lock kept after publishing leftovers")
+	}
+}
+
+func TestPublishLeftoversWaitsForColleague(t *testing.T) {
+	appDir := t.TempDir()
+	anna := newTestSession(t, appDir, "anna")
+	ben := newTestSession(t, appDir, "ben")
+	if err := anna.publisher.MarkChanged(); err != nil {
+		t.Fatal(err)
+	}
+	if err := ben.lock.Acquire(); err != nil {
+		t.Fatal(err)
+	}
+
+	anna.publishLeftovers()
+
+	if status, _ := anna.publisher.Status(); !status.Pending {
+		t.Fatal("leftover changes published while a colleague edits")
 	}
 }

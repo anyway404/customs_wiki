@@ -5,6 +5,8 @@ import (
 	"errors"
 	"strings"
 	"time"
+
+	"customswiki/internal/db"
 )
 
 // tagSeparator matches the one used in internal/search for the same reason:
@@ -171,20 +173,29 @@ func Delete(db *sql.DB, id int64) error {
 	return nil
 }
 
-// AssignDocuments replaces articleID's linked documents with exactly
-// documentIDs, mirroring internal/tags.AssignToDocument.
-func AssignDocuments(db *sql.DB, articleID int64, documentIDs []int64) error {
-	if _, err := db.Exec(`DELETE FROM wiki_article_documents WHERE article_id = ?`, articleID); err != nil {
-		return err
-	}
-	for _, documentID := range documentIDs {
-		if _, err := db.Exec(
-			`INSERT OR IGNORE INTO wiki_article_documents (article_id, document_id) VALUES (?, ?)`, articleID, documentID,
-		); err != nil {
+// AssignDocuments replaces articleID's links to visible documents with
+// exactly documentIDs, completely or not at all. Links to hidden documents
+// (file currently missing) are kept: the user can't see them, so leaving
+// them out of documentIDs doesn't mean removing them, and they come back
+// with the file.
+func AssignDocuments(database *sql.DB, articleID int64, documentIDs []int64) error {
+	return db.InTx(database, func(tx *sql.Tx) error {
+		if _, err := tx.Exec(`
+			DELETE FROM wiki_article_documents
+			WHERE article_id = ?
+			  AND document_id IN (SELECT id FROM documents WHERE missing_since IS NULL)
+		`, articleID); err != nil {
 			return err
 		}
-	}
-	return nil
+		for _, documentID := range documentIDs {
+			if _, err := tx.Exec(
+				`INSERT OR IGNORE INTO wiki_article_documents (article_id, document_id) VALUES (?, ?)`, articleID, documentID,
+			); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 const linkedDocumentsSelect = `

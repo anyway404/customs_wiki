@@ -8,14 +8,15 @@ import (
 
 var ErrDestinationExists = errors.New("Eine Datei mit diesem Namen existiert bereits beim Zielkunden")
 
-// MoveToCustomer moves the file at path (relative to root, as stored in the
-// database) into root/customerFolder, keeping its filename, and returns the
-// new relative path. Used to reassign a document to a different
-// customer: since a document's customer is derived from which folder it
-// physically lives in (see ScanFolder), reassignment means actually moving
-// the file — a database-only edit would just get silently reverted by the
-// next reindex scan.
-func MoveToCustomer(root, path, customerFolder string) (newPath string, err error) {
+// MoveDestination returns the relative path the document at path (relative
+// to root, as stored in the database) gets when moved into
+// root/customerFolder, keeping its filename. The customer folder must exist.
+//
+// Reassigning a document to a different customer means actually moving the
+// file: a document's customer is derived from which folder it physically
+// lives in (see ScanFolder), so a database-only edit would just get silently
+// reverted by the next reindex scan.
+func MoveDestination(root, path, customerFolder string) (string, error) {
 	customerDir, err := AbsPath(root, customerFolder)
 	if err != nil {
 		return "", ErrCustomerFolderMissing
@@ -29,17 +30,22 @@ func MoveToCustomer(root, path, customerFolder string) (newPath string, err erro
 	if err != nil {
 		return "", err
 	}
-	dest := filepath.Join(customerDir, filepath.Base(oldPath))
+	return RelPath(root, filepath.Join(customerDir, filepath.Base(oldPath)))
+}
 
-	if filepath.Clean(oldPath) == filepath.Clean(dest) {
-		return RelPath(root, dest)
+// Move renames the file at the relative path from to the relative path to,
+// without overwriting an existing file.
+func Move(root, from, to string) error {
+	src, err := AbsPath(root, from)
+	if err != nil {
+		return err
 	}
-	if _, err := os.Stat(dest); err == nil {
-		return "", ErrDestinationExists
+	dst, err := AbsPath(root, to)
+	if err != nil {
+		return err
 	}
-
-	if err := os.Rename(oldPath, dest); err != nil {
-		return "", err
+	if _, err := os.Stat(dst); err == nil {
+		return ErrDestinationExists
 	}
-	return RelPath(root, dest)
+	return os.Rename(src, dst)
 }

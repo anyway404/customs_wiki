@@ -15,25 +15,42 @@ import (
 	"customswiki/internal/tags"
 )
 
-func handleOpenDocument(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
-		return
-	}
+// handleOpenDocument opens a document with its default application. Only
+// documents the wiki shows can be opened, not any other file below the
+// root (such as the app itself or a script someone put there).
+func handleOpenDocument(database *sql.DB) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
+			return
+		}
 
-	var body struct {
-		Path string `json:"path"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Path == "" {
-		writeJSONError(w, http.StatusBadRequest, "Ungueltige Anfrage: 'path' fehlt")
-		return
-	}
+		var body struct {
+			Path string `json:"path"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Path == "" {
+			writeJSONError(w, http.StatusBadRequest, "Ungueltige Anfrage: 'path' fehlt")
+			return
+		}
 
-	if err := documents.Open(documentsRoot, body.Path); err != nil {
-		writeJSONError(w, http.StatusBadRequest, err.Error())
-		return
+		var shown bool
+		if err := database.QueryRow(
+			`SELECT EXISTS(SELECT 1 FROM documents WHERE path = ? AND missing_since IS NULL)`, body.Path,
+		).Scan(&shown); err != nil {
+			writeJSONError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		if !shown {
+			writeJSONError(w, http.StatusBadRequest, documents.ErrNotFound.Error())
+			return
+		}
+
+		if err := documents.Open(documentsRoot, body.Path); err != nil {
+			writeJSONError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]bool{"opened": true})
 	}
-	writeJSON(w, http.StatusOK, map[string]bool{"opened": true})
 }
 
 // handleUploadDocument accepts a multipart file upload, assigns it to a

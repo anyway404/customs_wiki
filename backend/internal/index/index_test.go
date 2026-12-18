@@ -2,6 +2,7 @@ package index
 
 import (
 	"database/sql"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -235,6 +236,33 @@ func TestMoveToCustomerKeepsRow(t *testing.T) {
 	}
 	if got := tagsOf(t, database, newPath); len(got) != 1 || got[0] != "Vertrag" {
 		t.Errorf("Tags = %v; want [Vertrag]", got)
+	}
+}
+
+// A hidden row keeps its path reserved: moving another file there would mix
+// the two documents' metadata.
+func TestMoveToCustomerRefusesHiddenDestination(t *testing.T) {
+	database := openTestDB(t)
+	root := filepath.Join(t.TempDir(), "TestDocuments")
+	writeFile(t, filepath.Join(root, "Alt AG", "vertrag.txt"), "x")
+	writeFile(t, filepath.Join(root, "Neu AG", "vertrag.txt"), "y")
+	if _, err := Run(database, root, "test"); err != nil {
+		t.Fatal(err)
+	}
+	tagDocument(t, database, "Neu AG/vertrag.txt", "Vertrag")
+	if err := os.Remove(filepath.Join(root, "Neu AG", "vertrag.txt")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Run(database, root, "test"); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err := MoveToCustomer(database, root, "Alt AG/vertrag.txt", "Neu AG")
+	if !errors.Is(err, documents.ErrDestinationExists) {
+		t.Fatalf("MoveToCustomer err = %v; want ErrDestinationExists", err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "Alt AG", "vertrag.txt")); err != nil {
+		t.Errorf("Datei nicht mehr am alten Ort: %v", err)
 	}
 }
 

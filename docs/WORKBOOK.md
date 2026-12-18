@@ -30,8 +30,10 @@ customs wiki/
 - Branch `feature/onedrive-umbau`: Umbau auf Betrieb über einen gemeinsamen
   OneDrive-/SharePoint-Ordner, Phasen 1–5 abgeschlossen.
 - Aufräumen von Funktionen und Ordnerstruktur abgeschlossen.
-- Unabhängige Prüfung von Branch und `main` durchgeführt, alle Befunde
-  behoben (Entscheidungen unten).
+- Zwei unabhängige Prüfungen von Branch und `main` durchgeführt, Befunde
+  behoben bzw. bewusst belassen (Entscheidungen unten).
+- Durchlauf mit zwei Instanzen und erfundenen Daten (Kunden, Dokumente,
+  Tags, Wiki, Veröffentlichen, Übernehmen, Suche) erfolgreich.
 - Offen:
   - Test mit echtem OneDrive auf zwei Rechnern (Synchronisationszeiten,
     Platzhalter-Dateien, Freigabe beim Schliessen des Konsolenfensters,
@@ -39,8 +41,10 @@ customs wiki/
   - Pull Request `feature/onedrive-umbau` → `main`
   - `oxlint`-Warnung `set-state-in-effect` an 10 Stellen im Frontend
     (Laden im `useEffect`), eigener Aufräum-Schritt
-  - Tests fehlen noch für die HTTP-Handler (ausser Sitzung und
-    Adressprüfung), `customers`, `tags`, `wiki` und `extract`
+  - Tests fehlen noch für die meisten HTTP-Handler, `customers` und
+    `extract`
+  - Vite-Entwicklungsserver (`npm run dev`) mit den neuen
+    Proxy-Einstellungen ausprobieren
 
 ## Betriebsmodell
 
@@ -131,13 +135,22 @@ veröffentlicht, für alle. Taucht die Datei wieder auf, ist der Eintrag mit
 allen Angaben zurück. Einträge ohne solche Angaben werden wie bisher
 gelöscht. Folge: Eine neue Datei am selben Pfad übernimmt die Angaben einer
 früher gelöschten. Ausgeblendete Einträge bleiben in der Datenbank, das ist
-bei 2–5 Dokumenten pro Tag vernachlässigbar.
+bei 2–5 Dokumenten pro Tag vernachlässigbar. Beim Ändern der
+Wiki-Verknüpfungen bleiben Verknüpfungen zu ausgeblendeten Dokumenten
+erhalten: Wer sie nicht sieht, kann sie nicht bewusst entfernen.
 
 **Indexläufe und Verschieben nacheinander** (Sperre im Paket `index`).
 Überlappende Läufe hätten gegenseitig frisch Hinzugefügtes wieder entfernt,
 z. B. ein gerade hochgeladenes Dokument. Beim Verschieben zu einem anderen
 Kunden wird der Eintrag mitverschoben statt neu angelegt, damit Id,
-Tags und Wiki-Verknüpfungen bleiben.
+Tags und Wiki-Verknüpfungen bleiben. Ein ausgeblendeter Eintrag am Zielpfad
+blockiert das Verschieben wie eine vorhandene Datei, sonst würden die
+Angaben zweier Dokumente vermischt. Lässt sich der Eintrag nicht anpassen,
+wird die Datei zurückverschoben.
+
+**Tags und Wiki-Verknüpfungen ganz oder gar nicht** (Transaktion,
+`db.InTx`). Vorher wurden erst alle alten entfernt und dann die neuen
+einzeln eingetragen; ein Fehler dazwischen hinterliess einen halben Stand.
 
 **Eine Bearbeitungssitzung nach der anderen** (`editSession.mu`). Eine
 Änderung (Sperre holen, speichern, vormerken), das Übernehmen eines neueren
@@ -146,6 +159,27 @@ gleichzeitig, sonst könnte eine Übernahme eine gerade gespeicherte Änderung
 überschreiben. Scheitert das Veröffentlichen beim Beenden nach Leerlauf,
 wird die Sperre weiter erneuert, damit niemand von einem Stand ohne diese
 Änderungen weiterarbeitet. Verwerfen ist nur bei einem Konflikt möglich.
+
+**Veröffentlichen 30 Sekunden nach der letzten Änderung, immer mit
+Sperre.** Der Zeitgeber gehört zur Bearbeitungssitzung, nicht zum
+Veröffentlichen, damit er nie neben einer Änderung oder Übernahme läuft.
+Änderungen aus einem früheren Lauf (App beim Veröffentlichen beendet) werden
+beim Start veröffentlicht, sonst sobald die Sperre frei ist; dafür wird die
+Sperre kurz geholt und wieder freigegeben. Bei einem Konflikt warten sie auf
+die Entscheidung in der Oberfläche.
+
+**Abgelehnte Änderungen blockieren niemanden.** Eine Anfrage, die mit einem
+4xx-Fehler abgelehnt wird (z. B. doppelter Tag), hat nichts geändert; hat sie
+die Sitzung erst begonnen, wird die Sperre gleich wieder freigegeben. Dasselbe
+gilt für ein fehlgeschlagenes Wiederherstellen oder erzwungenes
+Veröffentlichen. Ein Serverfehler (5xx) wird dagegen als Änderung gezählt und
+veröffentlicht: Die Anfrage kann auf halbem Weg schon etwas gespeichert
+haben, und das darf nicht nur auf diesem Rechner bleiben.
+
+**Bei einem Konflikt behält der Rechner die Sperre** (bewusst so belassen).
+Kollegen können in dieser Zeit nicht bearbeiten, bis jemand im Konfliktdialog
+entschieden hat; im Notfall übernehmen sie die Sperre. Gäbe der Rechner sie
+frei, könnte ein Kollege weiterarbeiten und der Konflikt würde grösser.
 
 **Nur Anfragen an die eigene Adresse.** Der Server lauscht nur auf diesem
 Rechner, aber jede im Browser offene Webseite könnte ihn aufrufen und z. B.
@@ -157,7 +191,8 @@ Weiterleitungen entsprechend aus. Ein Betrieb im Netzwerk
 
 **Dokumente über die Windows-Shell öffnen, nicht über `cmd /C start`.** `cmd`
 hätte Zeichen wie `&` in Dateinamen als weitere Befehle ausgeführt. Geöffnet
-wird nur eine vorhandene Datei im Dokumentenordner.
+wird nur ein Dokument, das die App anzeigt (sichtbarer Eintrag im Index),
+nicht jede beliebige Datei im Dokumentenordner wie die EXE selbst.
 
 **Keine Programm- und Hilfsdateien im Index.** `customswiki.exe` liegt im
 Dokumentenordner; dazu kommen Office-Sperrdateien (`~$...`), `*.tmp`,

@@ -61,13 +61,11 @@ func main() {
 
 	appDir := filepath.Join(documentsRoot, config.AppFolderName)
 	userName, machine := editlock.CurrentIdentity()
-	session := &editSession{
-		lock:      editlock.New(appDir, userName, machine),
-		publisher: publish.New(database, appDir, filepath.Dir(dbPath), userName, machine),
-	}
-	if err := session.publisher.ScheduleIfPending(); err != nil {
-		log.Printf("Unveroeffentlichte Aenderungen konnten nicht geprueft werden: %v", err)
-	}
+	session := newEditSession(
+		editlock.New(appDir, userName, machine),
+		publish.New(database, appDir, filepath.Dir(dbPath), userName, machine),
+	)
+	session.publishLeftovers()
 	go session.maintain()
 
 	// Adopting before the first scan means the scan only has to index files
