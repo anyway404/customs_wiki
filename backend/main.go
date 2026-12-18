@@ -3,6 +3,7 @@ package main
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"io/fs"
 	"log"
 	"net/http"
@@ -18,6 +19,7 @@ import (
 	"customswiki/internal/customers"
 	"customswiki/internal/db"
 	"customswiki/internal/documents"
+	"customswiki/internal/editlock"
 	"customswiki/internal/index"
 	"customswiki/internal/search"
 	"customswiki/internal/tags"
@@ -818,6 +820,10 @@ func main() {
 		log.Printf("Wissensdatenbank-Ordner konnte nicht erstellt werden: %v", err)
 	}
 
+	userName, machine := editlock.CurrentIdentity()
+	editLock := editlock.New(filepath.Join(documentsRoot, config.AppFolderName), userName, machine)
+	go maintainEditLock(editLock)
+
 	if result, err := index.Run(database, documentsRoot, "startup"); err != nil {
 		log.Printf("Initiale Indexierung fehlgeschlagen: %v", err)
 	} else {
@@ -890,15 +896,17 @@ func main() {
 	mux.HandleFunc("/api/index/run", handleRunIndex(database))
 	mux.HandleFunc("/api/index/status", handleIndexStatus(database))
 	mux.HandleFunc("/api/search", handleSearch(database))
-	mux.HandleFunc("/api/customers", handleCustomers(database))
-	mux.HandleFunc("/api/customers/{id}", handleCustomerByID(database))
-	mux.HandleFunc("/api/documents/upload", handleUploadDocument(database))
-	mux.HandleFunc("/api/documents/{id}", handleDocumentByID(database))
-	mux.HandleFunc("/api/tags", handleTags(database))
-	mux.HandleFunc("/api/tags/{id}", handleTagByID(database))
-	mux.HandleFunc("/api/wiki", handleWikiArticles(database))
-	mux.HandleFunc("/api/wiki/{id}", handleWikiArticleByID(database))
-	mux.HandleFunc("/api/wiki/{id}/documents", handleWikiArticleDocuments(database))
+	mux.HandleFunc("/api/customers", requireEditLock(editLock, handleCustomers(database)))
+	mux.HandleFunc("/api/customers/{id}", requireEditLock(editLock, handleCustomerByID(database)))
+	mux.HandleFunc("/api/documents/upload", requireEditLock(editLock, handleUploadDocument(database)))
+	mux.HandleFunc("/api/documents/{id}", requireEditLock(editLock, handleDocumentByID(database)))
+	mux.HandleFunc("/api/tags", requireEditLock(editLock, handleTags(database)))
+	mux.HandleFunc("/api/tags/{id}", requireEditLock(editLock, handleTagByID(database)))
+	mux.HandleFunc("/api/wiki", requireEditLock(editLock, handleWikiArticles(database)))
+	mux.HandleFunc("/api/wiki/{id}", requireEditLock(editLock, handleWikiArticleByID(database)))
+	mux.HandleFunc("/api/wiki/{id}/documents", requireEditLock(editLock, handleWikiArticleDocuments(database)))
+	mux.HandleFunc("/api/edit-lock", handleEditLock(editLock))
+	mux.HandleFunc("/api/edit-lock/takeover", handleEditLockTakeOver(editLock))
 	mux.HandleFunc("/api/backups", handleBackups(database, backupDir))
 	mux.HandleFunc("/api/backups/open-folder", handleOpenBackupFolder(backupDir))
 
@@ -921,8 +929,11 @@ func main() {
 		}()
 	}
 
+	server := &http.Server{Addr: addr, Handler: mux}
+	go releaseEditLockOnExit(server, editLock)
+
 	log.Printf("Customs Wiki laeuft auf %s", url)
-	if err := http.ListenAndServe(addr, mux); err != nil {
+	if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Fatal(err)
 	}
 }
