@@ -1,6 +1,7 @@
 package publish
 
 import (
+	"bytes"
 	"database/sql"
 	"errors"
 	"os"
@@ -287,6 +288,64 @@ func TestRefreshKeepsUnpublishedChanges(t *testing.T) {
 	if status, _ := ben.publisher.Status(); !status.Conflict || status.Outdated {
 		t.Fatalf("Status (ben) = %+v; want conflict, not outdated", status)
 	}
+}
+
+func TestRestoreEarlierVersionForEveryone(t *testing.T) {
+	shared := t.TempDir()
+	editor := newMachine(t, shared, "anna")
+	reader := newMachine(t, shared, "ben")
+
+	editor.addTag(t, "Einfuhr")
+	editor.mustPublish(t)
+	earlierVersion, err := os.ReadFile(filepath.Join(shared, DatabaseFileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	editor.addTag(t, "Versehentlich")
+	editor.mustPublish(t)
+	reader.mustPrepare(t)
+
+	if err := editor.publisher.Restore(bytes.NewReader(earlierVersion)); err != nil {
+		t.Fatalf("Restore: %v", err)
+	}
+	assertTags(t, editor, "Einfuhr")
+	if status, _ := editor.publisher.Status(); status.Pending || status.Conflict {
+		t.Fatalf("Status (editor) = %+v; want published", status)
+	}
+
+	if adopted, err := reader.publisher.Refresh(); err != nil || !adopted {
+		t.Fatalf("Refresh (reader) = %v, %v; want adopted", adopted, err)
+	}
+	assertTags(t, reader, "Einfuhr")
+}
+
+func TestRestoreRejectsOtherFiles(t *testing.T) {
+	shared := t.TempDir()
+	anna := newMachine(t, shared, "anna")
+	anna.addTag(t, "Einfuhr")
+	anna.mustPublish(t)
+
+	unrelatedPath := filepath.Join(t.TempDir(), "andere.db")
+	unrelated, err := db.OpenAt(unrelatedPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unrelated.Close()
+	unrelatedDB, err := os.ReadFile(unrelatedPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for name, content := range map[string][]byte{
+		"keine Datenbank":             []byte("PDF-Inhalt statt Datenbank"),
+		"leere fremde Datenbank":      unrelatedDB,
+		"lokale, nie veroeffentlicht": nil,
+	} {
+		if err := anna.publisher.Restore(bytes.NewReader(content)); !errors.Is(err, ErrNotASnapshot) {
+			t.Errorf("%s: Restore = %v; want ErrNotASnapshot", name, err)
+		}
+	}
+	assertTags(t, anna, "Einfuhr")
 }
 
 func TestAdoptWaitsForCompleteSync(t *testing.T) {

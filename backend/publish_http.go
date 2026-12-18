@@ -55,6 +55,40 @@ func handlePublishDiscard(session *editSession) http.HandlerFunc {
 	}
 }
 
+// maxRestoreSize caps the uploaded database for a restore. The database
+// mostly holds extracted document text and stays far below this.
+const maxRestoreSize = 1 << 30
+
+// handlePublishRestore makes an uploaded earlier version of the published
+// database the current state for everyone (see publish.Publisher.Restore).
+// Like any edit it needs the edit lock.
+func handlePublishRestore(session *editSession) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
+			return
+		}
+
+		r.Body = http.MaxBytesReader(w, r.Body, maxRestoreSize)
+		file, _, err := r.FormFile("file")
+		if err != nil {
+			writeJSONError(w, http.StatusBadRequest, "Datei fehlt oder ist zu gross")
+			return
+		}
+		defer file.Close()
+
+		if err := session.lock.Acquire(); err != nil {
+			writeJSONError(w, editErrorStatus(err), err.Error())
+			return
+		}
+		if err := session.publisher.Restore(file); err != nil {
+			writeJSONError(w, editErrorStatus(err), err.Error())
+			return
+		}
+		writePublishStatus(w, session)
+	}
+}
+
 func writePublishStatus(w http.ResponseWriter, session *editSession) {
 	status, err := session.publisher.Status()
 	if err != nil {

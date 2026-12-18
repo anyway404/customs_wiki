@@ -21,6 +21,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"path/filepath"
 	"sync"
@@ -46,6 +47,10 @@ var ErrNotSynced = errors.New("Der veroeffentlichte Stand ist noch nicht vollsta
 
 // ErrNothingPublished is returned when adopting while nothing was published.
 var ErrNothingPublished = errors.New("Es wurde noch kein Stand veroeffentlicht")
+
+// ErrNotASnapshot is returned when a file to restore is not a database
+// published by this app.
+var ErrNotASnapshot = errors.New("Die Datei ist keine veroeffentlichte Customs-Wiki-Datenbank (customswiki.db aus dem Ordner _CustomsWiki)")
 
 // Info describes a published snapshot.
 type Info struct {
@@ -232,6 +237,49 @@ func (p *Publisher) DiscardLocalChanges() error {
 	return p.adopt(*published)
 }
 
+// Restore makes an earlier published snapshot the current state for
+// everyone: it replaces the local database with snapshot (an older version
+// of the published customswiki.db, downloaded from the OneDrive version
+// history) and publishes it. Restoring the file in OneDrive directly would
+// not work: its version no longer matches the published description, and
+// the next publication would overwrite it anyway. The caller must hold the
+// edit lock.
+func (p *Publisher) Restore(snapshot io.Reader) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	copyPath := filepath.Join(p.workDir, "wiederherstellung.tmp.db")
+	removeDatabaseFiles(copyPath)
+	defer removeDatabaseFiles(copyPath)
+
+	if err := writeFileAtomic(copyPath, snapshot); err != nil {
+		return fmt.Errorf("Datei fuer die Wiederherstellung speichern: %w", err)
+	}
+	if err := verifyPublishedSnapshot(copyPath); err != nil {
+		return err
+	}
+
+	published, _, err := p.compareLocked()
+	if err != nil {
+		return err
+	}
+	if err := db.ReplaceContents(p.database, copyPath); err != nil {
+		return fmt.Errorf("Wiederherstellen: %w", err)
+	}
+
+	// Based on the current publication and marked as changed, the restored
+	// state is published like an ordinary edit, without a conflict.
+	restored := localState{pending: true}
+	if published != nil {
+		restored.version = published.Version
+	}
+	if err := saveState(p.database, restored); err != nil {
+		return err
+	}
+	log.Printf("Aelteren Stand wiederhergestellt, wird veroeffentlicht")
+	return p.publishLocked(false)
+}
+
 // Stop cancels a scheduled publication.
 func (p *Publisher) Stop() {
 	p.mu.Lock()
@@ -360,6 +408,23 @@ func verifySnapshotVersion(path, want string) error {
 	}
 	if state.version != want {
 		return ErrNotSynced
+	}
+	return nil
+}
+
+// verifyPublishedSnapshot checks that path is a database this app published:
+// every published snapshot carries its version. Anything else, e.g. an
+// unrelated or empty SQLite file, would wipe all data when restored.
+func verifyPublishedSnapshot(path string) error {
+	snapshot, err := db.OpenAt(path)
+	if err != nil {
+		return ErrNotASnapshot
+	}
+	defer snapshot.Close()
+
+	state, err := loadState(snapshot)
+	if err != nil || state.version == "" {
+		return ErrNotASnapshot
 	}
 	return nil
 }

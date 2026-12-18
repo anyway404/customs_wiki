@@ -8,6 +8,7 @@ node_modules
 # Go build artifacts
 backend/*.exe
 backend/web/dist
+/release/
 
 # Generated/local data
 backend/data/

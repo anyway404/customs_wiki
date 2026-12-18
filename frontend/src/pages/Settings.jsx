@@ -1,5 +1,5 @@
-import { DatabaseBackup, FolderOpen, Info } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { DatabaseBackup, HardDrive, History } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 function formatDateTime(iso) {
   return new Date(iso).toLocaleString("de-CH", {
@@ -11,162 +11,175 @@ function formatDateTime(iso) {
   });
 }
 
-function formatSize(bytes) {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+async function requestJSON(url, options) {
+  const response = await fetch(url, options);
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.error || "Anfrage fehlgeschlagen.");
+  return data;
 }
 
-export default function Settings() {
-  const [data, setData] = useState(null);
-  const [loading, setLoading] = useState(true);
-  const [creating, setCreating] = useState(false);
+function Section({ icon: Icon, title, description, children }) {
+  return (
+    <section className="flex max-w-3xl flex-col gap-4 rounded-xl border border-slate-200 bg-white p-6 shadow-sm">
+      <div>
+        <h2 className="flex items-center gap-2 text-base font-semibold text-primary">
+          <Icon size={18} strokeWidth={2} />
+          {title}
+        </h2>
+        {description && <p className="mt-1 text-sm text-slate-500">{description}</p>}
+      </div>
+      {children}
+    </section>
+  );
+}
+
+function PathRow({ label, value }) {
+  return (
+    <>
+      <dt className="text-slate-500">{label}</dt>
+      <dd className="break-all font-mono text-xs leading-5 text-slate-700">{value}</dd>
+    </>
+  );
+}
+
+function StorageSection({ health, publish }) {
+  const published = publish?.published;
+  return (
+    <Section icon={HardDrive} title="Speicherorte und Datenstand">
+      {health && (
+        <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 text-sm">
+          <PathRow label="Dokumentenordner" value={health.root} />
+          <PathRow label="Gemeinsame Datenbank" value={health.sharedDatabase} />
+          <PathRow label="Lokale Arbeitskopie" value={health.db} />
+          <dt className="text-slate-500">Datenstand</dt>
+          <dd className="text-slate-700">
+            {published
+              ? `veröffentlicht am ${formatDateTime(published.publishedAt)} von ${published.user} (PC ${published.machine})`
+              : "noch nicht veröffentlicht"}
+          </dd>
+          <dt className="text-slate-500">Programmversion</dt>
+          <dd className="text-slate-700">{health.version}</dd>
+        </dl>
+      )}
+    </Section>
+  );
+}
+
+function RestoreSection({ onRestored }) {
+  const fileInput = useRef(null);
+  const [file, setFile] = useState(null);
+  const [restoring, setRestoring] = useState(false);
   const [error, setError] = useState(null);
   const [message, setMessage] = useState(null);
 
-  const loadBackups = useCallback(async () => {
+  async function handleRestore() {
+    const confirmed = window.confirm(
+      `Der Stand aus „${file.name}“ wird wiederhergestellt und für alle veröffentlicht. ` +
+        "Alle Änderungen seit diesem Stand gehen verloren.\n\nFortfahren?",
+    );
+    if (!confirmed) return;
+
+    setRestoring(true);
+    setError(null);
+    setMessage(null);
     try {
-      const response = await fetch("/api/backups");
-      const body = await response.json();
-      if (!response.ok) throw new Error(body.error || "Backups konnten nicht geladen werden.");
-      setData(body);
-      setError(null);
+      const body = new FormData();
+      body.append("file", file);
+      await requestJSON("/api/publish/restore", { method: "POST", body });
+      setMessage("Der ältere Stand wurde wiederhergestellt und für alle veröffentlicht.");
+      setFile(null);
+      fileInput.current.value = "";
+      onRestored();
     } catch (err) {
       setError(err instanceof TypeError ? "Backend nicht erreichbar." : err.message);
     } finally {
-      setLoading(false);
+      setRestoring(false);
+    }
+  }
+
+  return (
+    <Section
+      icon={History}
+      title="Älteren Stand wiederherstellen"
+      description="Zum Beispiel nach versehentlich gelöschten Kunden, Tags oder Wiki-Artikeln."
+    >
+      <ol className="flex list-decimal flex-col gap-1.5 pl-5 text-sm text-slate-600">
+        <li>
+          OneDrive bzw. SharePoint im Browser öffnen, in den Ordner{" "}
+          <span className="font-mono text-xs">_CustomsWiki</span> wechseln.
+        </li>
+        <li>
+          Bei <span className="font-mono text-xs">customswiki.db</span> den <span className="font-medium">Versionsverlauf</span>{" "}
+          öffnen und die gewünschte Version <span className="font-medium">herunterladen</span> (nicht „Wiederherstellen“).
+        </li>
+        <li>Die heruntergeladene Datei hier auswählen und wiederherstellen.</li>
+      </ol>
+
+      <div className="flex items-center gap-3">
+        <input
+          ref={fileInput}
+          type="file"
+          accept=".db"
+          onChange={(event) => setFile(event.target.files[0] ?? null)}
+          className="text-sm text-slate-600 file:mr-3 file:rounded-lg file:border file:border-slate-200 file:bg-white file:px-3 file:py-2 file:text-sm file:font-medium file:text-slate-600 hover:file:bg-surface"
+        />
+        <button
+          type="button"
+          onClick={handleRestore}
+          disabled={!file || restoring}
+          className="flex shrink-0 items-center gap-1.5 rounded-lg bg-primary px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-primary-light disabled:opacity-50"
+        >
+          <History size={16} strokeWidth={2} />
+          {restoring ? "Stellt wieder her …" : "Wiederherstellen"}
+        </button>
+      </div>
+
+      {error && <div className="rounded-lg bg-red-50 px-4 py-3 text-sm text-red-700">{error}</div>}
+      {message && <div className="rounded-lg bg-emerald-50 px-4 py-3 text-sm text-emerald-700">{message}</div>}
+    </Section>
+  );
+}
+
+export default function Settings() {
+  const [health, setHealth] = useState(null);
+  const [publish, setPublish] = useState(null);
+  const [error, setError] = useState(null);
+
+  const loadStatus = useCallback(async () => {
+    try {
+      const [healthStatus, publishStatus] = await Promise.all([requestJSON("/api/health"), requestJSON("/api/publish")]);
+      setHealth(healthStatus);
+      setPublish(publishStatus);
+      setError(null);
+    } catch (err) {
+      setError(err instanceof TypeError ? "Backend nicht erreichbar." : err.message);
     }
   }, []);
 
   useEffect(() => {
-    loadBackups();
-  }, [loadBackups]);
-
-  async function handleCreate() {
-    setCreating(true);
-    setMessage(null);
-    try {
-      const response = await fetch("/api/backups", { method: "POST" });
-      const body = await response.json();
-      if (!response.ok) throw new Error(body.error || "Backup konnte nicht erstellt werden.");
-      setData(body);
-      setError(null);
-      if (body.created) setMessage(`Backup erstellt: ${body.created.name} (${formatSize(body.created.size)})`);
-    } catch (err) {
-      setError(err instanceof TypeError ? "Backend nicht erreichbar." : err.message);
-    } finally {
-      setCreating(false);
-    }
-  }
-
-  async function handleOpenFolder() {
-    try {
-      const response = await fetch("/api/backups/open-folder", { method: "POST" });
-      if (!response.ok) {
-        const body = await response.json();
-        throw new Error(body.error || "Ordner konnte nicht geöffnet werden.");
-      }
-    } catch (err) {
-      setError(err instanceof TypeError ? "Backend nicht erreichbar." : err.message);
-    }
-  }
-
-  const backups = data?.backups ?? [];
-  const totalSize = backups.reduce((sum, entry) => sum + entry.size, 0);
+    loadStatus();
+  }, [loadStatus]);
 
   return (
     <div className="flex flex-col gap-6 p-8">
       <div>
         <h1 className="text-xl font-semibold text-primary">Einstellungen</h1>
-        <p className="mt-1 text-sm text-slate-500">Datensicherung der Kundendaten, Tags und Wissensdatenbank</p>
+        <p className="mt-1 text-sm text-slate-500">Speicherorte, Datensicherung und Wiederherstellung</p>
       </div>
 
-      <section className="flex max-w-3xl flex-col gap-4 rounded-xl border border-slate-200 bg-white p-6 shadow-sm">
-        <div className="flex items-start justify-between gap-4">
-          <div>
-            <h2 className="flex items-center gap-2 text-base font-semibold text-primary">
-              <DatabaseBackup size={18} strokeWidth={2} />
-              Backup
-            </h2>
-            <p className="mt-1 text-sm text-slate-500">
-              Wird automatisch einmal täglich erstellt. Die letzten {data?.keep ?? 10} Backups werden aufbewahrt.
-            </p>
-          </div>
-          <div className="flex shrink-0 gap-2">
-            <button
-              type="button"
-              onClick={handleOpenFolder}
-              className="flex items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-2 text-sm font-medium text-slate-600 transition-colors hover:bg-surface hover:text-primary"
-            >
-              <FolderOpen size={16} strokeWidth={2} />
-              Ordner öffnen
-            </button>
-            <button
-              type="button"
-              onClick={handleCreate}
-              disabled={creating}
-              className="flex items-center gap-1.5 rounded-lg bg-primary px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-primary-light disabled:opacity-50"
-            >
-              <DatabaseBackup size={16} strokeWidth={2} />
-              {creating ? "Sichert …" : "Jetzt sichern"}
-            </button>
-          </div>
-        </div>
+      {error && <div className="max-w-3xl rounded-lg bg-red-50 px-4 py-3 text-sm text-red-700">{error}</div>}
 
-        {error && <div className="rounded-lg bg-red-50 px-4 py-3 text-sm text-red-700">{error}</div>}
-        {message && <div className="rounded-lg bg-emerald-50 px-4 py-3 text-sm text-emerald-700">{message}</div>}
+      <StorageSection health={health} publish={publish} />
 
-        {data && (
-          <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm">
-            <dt className="text-slate-500">Backup-Ordner</dt>
-            <dd className="break-all font-mono text-xs leading-5 text-slate-700">{data.folder}</dd>
-            <dt className="text-slate-500">Datenbank</dt>
-            <dd className="break-all font-mono text-xs leading-5 text-slate-700">{data.database}</dd>
-            <dt className="text-slate-500">Speicherbedarf</dt>
-            <dd className="text-slate-700">
-              {formatSize(totalSize)} ({backups.length} {backups.length === 1 ? "Backup" : "Backups"})
-            </dd>
-          </dl>
-        )}
+      <Section icon={DatabaseBackup} title="Datensicherung">
+        <p className="text-sm text-slate-600">
+          Kundenstammdaten, Tags, Beschreibungen und Wiki-Artikel liegen in der gemeinsamen Datenbank auf OneDrive, die
+          Dokumente als normale Dateien im Dokumentenordner. OneDrive bzw. SharePoint bewahrt von jeder Datei frühere
+          Versionen auf und gelöschte Dateien im Papierkorb. Eine eigene Sicherung ist deshalb nicht nötig.
+        </p>
+      </Section>
 
-        <div className="flex flex-col divide-y divide-slate-100 rounded-lg border border-slate-200">
-          {backups.map((entry, i) => (
-            <div key={entry.name} className="flex items-center justify-between px-4 py-2.5 text-sm">
-              <span className="text-slate-700">
-                {formatDateTime(entry.createdAt)}
-                {i === 0 && (
-                  <span className="ml-2 rounded-full bg-emerald-50 px-2 py-0.5 text-xs font-medium text-emerald-700">
-                    neuestes
-                  </span>
-                )}
-              </span>
-              <span className="text-slate-500">{formatSize(entry.size)}</span>
-            </div>
-          ))}
-          {!loading && backups.length === 0 && (
-            <p className="px-4 py-6 text-center text-sm text-slate-400">Noch keine Backups vorhanden.</p>
-          )}
-        </div>
-
-        <div className="flex gap-3 rounded-lg bg-surface px-4 py-3 text-sm text-slate-600">
-          <Info size={16} strokeWidth={2} className="mt-0.5 shrink-0 text-slate-400" />
-          <div className="flex flex-col gap-1.5">
-            <p>
-              Das Backup enthält Kundenstammdaten, Tags, Beschreibungen und Wiki-Artikel. Die Dokumente selbst liegen
-              als normale Dateien im Dokumentenordner, das Backup liegt im selben Ordner. Wird dieser Ordner mit
-              OneDrive/SharePoint synchronisiert, ist beides zusammen gesichert.
-            </p>
-            <p>
-              <span className="font-medium">Wiederherstellen:</span> App schliessen, die Datei{" "}
-              <span className="font-mono text-xs">customswiki.db</span> aus dem gewünschten Backup-ZIP in den oben
-              angezeigten Datenbank-Ordner entpacken (bestehende Datei ersetzen), dort die Dateien{" "}
-              <span className="font-mono text-xs">customswiki.db-wal</span> und{" "}
-              <span className="font-mono text-xs">customswiki.db-shm</span> löschen, falls vorhanden, und die App
-              neu starten.
-            </p>
-          </div>
-        </div>
-      </section>
+      <RestoreSection onRestored={loadStatus} />
     </div>
   );
 }

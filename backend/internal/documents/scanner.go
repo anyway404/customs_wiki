@@ -20,9 +20,11 @@ type Document struct {
 	Available  bool      `json:"available"`
 }
 
-// BackupFolderName is the subfolder of the document root used for database
-// backups (must match backup.FolderName); ScanFolder skips it.
-const BackupFolderName = "_Backups"
+// legacyBackupFolderName is where earlier versions wrote database backups
+// (replaced by the OneDrive version history of the published database).
+// ScanFolder still skips it, so leftover backup ZIPs never show up as
+// documents.
+const legacyBackupFolderName = "_Backups"
 
 var extensionTypes = map[string]string{
 	".pdf":  "pdf",
@@ -74,10 +76,10 @@ func ScanFolder(root string) ([]Document, error) {
 			return nil
 		}
 		if d.IsDir() {
-			// The backup folder and the app's own folder live inside the
-			// document root (so they get synced along with the documents),
-			// but their contents are not documents.
-			if (d.Name() == BackupFolderName || d.Name() == config.AppFolderName) && filepath.Dir(path) == filepath.Clean(root) {
+			// The app's own folder (and the legacy backup folder) live inside
+			// the document root, so they get synced along with the
+			// documents, but their contents are not documents.
+			if (d.Name() == config.AppFolderName || d.Name() == legacyBackupFolderName) && filepath.Dir(path) == filepath.Clean(root) {
 				return filepath.SkipDir
 			}
 			return nil

@@ -14,7 +14,6 @@ import (
 	"strings"
 	"time"
 
-	"customswiki/internal/backup"
 	"customswiki/internal/config"
 	"customswiki/internal/customers"
 	"customswiki/internal/db"
@@ -36,6 +35,9 @@ var (
 	documentsRoot       string
 	documentsRootSource string
 )
+
+// version is set at build time by build.ps1 (-ldflags "-X main.version=...").
+var version = "dev"
 
 // WikiDocumentsFolder holds files attached to Wissensdatenbank-Artikel
 // (Zollentscheide, Sitzungsprotokolle, ...) that aren't specific to any one
@@ -727,79 +729,6 @@ func handleSearch(database *sql.DB) http.HandlerFunc {
 	}
 }
 
-type backupsResponse struct {
-	Folder   string        `json:"folder"`
-	Database string        `json:"database"`
-	Keep     int           `json:"keep"`
-	Backups  []backup.Info `json:"backups"`
-	Created  *backup.Info  `json:"created,omitempty"`
-}
-
-// handleBackups lists existing database backups (GET) or creates a new one
-// right away (POST, the "Jetzt sichern" button). Both respond with the full
-// list so the settings page can simply re-render.
-func handleBackups(database *sql.DB, dir string) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-
-		var created *backup.Info
-		switch r.Method {
-		case http.MethodGet:
-		case http.MethodPost:
-			info, err := backup.Create(database, dir)
-			if err != nil {
-				w.WriteHeader(http.StatusInternalServerError)
-				json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
-				return
-			}
-			log.Printf("Manuelles Backup erstellt: %s", info.Name)
-			created = &info
-		default:
-			http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
-			return
-		}
-
-		list, err := backup.List(dir)
-		if err != nil {
-			w.WriteHeader(http.StatusInternalServerError)
-			json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
-			return
-		}
-		dbPath, _ := db.Path()
-		json.NewEncoder(w).Encode(backupsResponse{
-			Folder:   dir,
-			Database: dbPath,
-			Keep:     backup.Keep,
-			Backups:  list,
-			Created:  created,
-		})
-	}
-}
-
-// handleOpenBackupFolder opens the backup folder in Windows Explorer.
-func handleOpenBackupFolder(dir string) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		if r.Method != http.MethodPost {
-			http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
-			return
-		}
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			w.WriteHeader(http.StatusInternalServerError)
-			json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
-			return
-		}
-		// explorer.exe returns exit code 1 even on success, so only a
-		// failure to launch it at all counts as an error.
-		if err := exec.Command("explorer", dir).Start(); err != nil {
-			w.WriteHeader(http.StatusInternalServerError)
-			json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
-			return
-		}
-		json.NewEncoder(w).Encode(map[string]string{"status": "ok"})
-	}
-}
-
 func main() {
 	database, err := db.Open()
 	if err != nil {
@@ -871,38 +800,17 @@ func main() {
 		}
 	}()
 
-	// Automatic daily backup: checked at startup and then hourly, so it also
-	// happens when the app simply stays open for days. A backup is only
-	// created if the newest one is older than backupMaxAge.
-	const backupMaxAge = 24 * time.Hour
-	backupDir := backup.Dir(documentsRoot)
-	runAutoBackup := func() {
-		created, err := backup.EnsureRecent(database, backupDir, backupMaxAge)
-		if err != nil {
-			log.Printf("Automatisches Backup fehlgeschlagen: %v", err)
-		} else if created {
-			log.Printf("Automatisches Backup erstellt in %s", backupDir)
-		}
-	}
-	go func() {
-		runAutoBackup()
-		ticker := time.NewTicker(time.Hour)
-		defer ticker.Stop()
-		for range ticker.C {
-			runAutoBackup()
-		}
-	}()
-
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("/api/health", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]string{
-			"status":     "ok",
-			"service":    "customs-wiki-backend",
-			"db":         dbPath,
-			"root":       documentsRoot,
-			"rootSource": documentsRootSource,
+		writeJSON(w, http.StatusOK, map[string]string{
+			"status":         "ok",
+			"service":        "customs-wiki-backend",
+			"version":        version,
+			"db":             dbPath,
+			"sharedDatabase": filepath.Join(appDir, publish.DatabaseFileName),
+			"root":           documentsRoot,
+			"rootSource":     documentsRootSource,
 		})
 	})
 
@@ -925,8 +833,12 @@ func main() {
 	mux.HandleFunc("/api/publish", handlePublishStatus(session))
 	mux.HandleFunc("/api/publish/force", handlePublishForce(session))
 	mux.HandleFunc("/api/publish/discard", handlePublishDiscard(session))
-	mux.HandleFunc("/api/backups", handleBackups(database, backupDir))
-	mux.HandleFunc("/api/backups/open-folder", handleOpenBackupFolder(backupDir))
+	mux.HandleFunc("/api/publish/restore", handlePublishRestore(session))
+	// Unknown API paths get a JSON 404 instead of falling through to the
+	// frontend's index.html below.
+	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
+		writeJSONError(w, http.StatusNotFound, "Unbekannte API-Adresse: "+r.URL.Path)
+	})
 
 	frontendFS, err := fs.Sub(web.Dist, "dist")
 	if err != nil {
@@ -950,7 +862,7 @@ func main() {
 	server := &http.Server{Addr: addr, Handler: mux}
 	go session.endOnExit(server)
 
-	log.Printf("Customs Wiki laeuft auf %s", url)
+	log.Printf("Customs Wiki %s laeuft auf %s", version, url)
 	if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Fatal(err)
 	}

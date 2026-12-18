@@ -158,6 +158,8 @@ func editErrorStatus(err error) int {
 		return http.StatusServiceUnavailable
 	case errors.Is(err, publish.ErrNothingPublished):
 		return http.StatusNotFound
+	case errors.Is(err, publish.ErrNotASnapshot):
+		return http.StatusBadRequest
 	default:
 		return http.StatusInternalServerError
 	}
