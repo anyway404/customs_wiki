@@ -1,28 +1,16 @@
 package documents
 
 import (
-	"errors"
 	"os/exec"
-	"path/filepath"
-	"strings"
 )
 
-// Open launches path with the OS-associated default application. path must
-// resolve to a location inside root; this prevents the API from being used
-// to open arbitrary files outside the configured document folder.
+// Open launches the document at path (relative to root, as stored in the
+// database) with the OS-associated default application. AbsPath rejects
+// anything outside root, so the API can't be used to open arbitrary files.
 func Open(root, path string) error {
-	absRoot, err := filepath.Abs(root)
+	absPath, err := AbsPath(root, path)
 	if err != nil {
 		return err
-	}
-	absPath, err := filepath.Abs(path)
-	if err != nil {
-		return err
-	}
-
-	rel, err := filepath.Rel(absRoot, absPath)
-	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return errors.New("Pfad liegt ausserhalb des konfigurierten Dokumentenordners")
 	}
 
 	cmd := exec.Command("cmd", "/C", "start", "", absPath)

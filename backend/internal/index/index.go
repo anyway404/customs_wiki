@@ -2,7 +2,9 @@ package index
 
 import (
 	"database/sql"
+	"fmt"
 	"log"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -53,6 +55,16 @@ func Run(db *sql.DB, root string, trigger string) (Result, error) {
 	start := time.Now()
 	var result Result
 
+	// An unreachable root (OneDrive not started yet, library not synced on
+	// this machine, wrong folder) would otherwise scan as "empty" and make
+	// removeMissing delete every document — and with it, via ON DELETE
+	// CASCADE, all tags, descriptions and wiki links.
+	if info, err := os.Stat(root); err != nil || !info.IsDir() {
+		err := fmt.Errorf("Dokumentenordner %s ist nicht erreichbar", root)
+		recordJob(db, trigger, start, result, err)
+		return result, err
+	}
+
 	docs, err := documents.ScanFolder(root)
 	if err != nil {
 		recordJob(db, trigger, start, result, err)
@@ -73,7 +85,7 @@ func Run(db *sql.DB, root string, trigger string) (Result, error) {
 			continue
 		}
 
-		content, contentErr := extractContent(doc)
+		content, contentErr := extractContent(root, doc)
 		if contentErr != "" {
 			result.Skipped++
 		} else {
@@ -90,7 +102,21 @@ func Run(db *sql.DB, root string, trigger string) (Result, error) {
 		}
 	}
 
-	deleted, err := removeMissing(db, root, seen)
+	// Second safety net besides the root check above: a root that exists but
+	// is suddenly empty (sync glitch, folder emptied by mistake) must not wipe
+	// the index either. A genuinely emptied archive can still be cleaned up
+	// by deleting %APPDATA%\CustomsWiki\customswiki.db.
+	if len(docs) == 0 {
+		var indexed int
+		if err := db.QueryRow(`SELECT COUNT(*) FROM documents`).Scan(&indexed); err == nil && indexed > 0 {
+			log.Printf("Index: Dokumentenordner %s ist leer, %d indexierte Dokumente werden vorsichtshalber nicht entfernt", root, indexed)
+			result.Duration = time.Since(start)
+			recordJob(db, trigger, start, result, nil)
+			return result, nil
+		}
+	}
+
+	deleted, err := removeMissing(db, seen)
 	if err != nil {
 		log.Printf("Index: Entfernen geloeschter Dateien fehlgeschlagen: %v", err)
 	}
@@ -156,7 +182,7 @@ func recordJob(db *sql.DB, trigger string, start time.Time, result Result, runEr
 	}
 }
 
-func extractContent(doc documents.Document) (content string, contentErr string) {
+func extractContent(root string, doc documents.Document) (content string, contentErr string) {
 	if !doc.Available {
 		return "", "Nicht lokal verfuegbar (Cloud-Platzhalter)"
 	}
@@ -164,7 +190,11 @@ func extractContent(doc documents.Document) (content string, contentErr string) 
 		return "", "Datei zu gross fuer Textextraktion"
 	}
 
-	text, err := extract.Text(doc.Path)
+	absPath, err := documents.AbsPath(root, doc.Path)
+	if err != nil {
+		return "", err.Error()
+	}
+	text, err := extract.Text(absPath)
 	if err == extract.ErrUnsupported {
 		return "", "Dateiformat wird fuer die Volltextsuche nicht unterstuetzt"
 	}
@@ -193,11 +223,10 @@ func isUnchanged(db *sql.DB, doc documents.Document) (bool, error) {
 	return size == doc.Size && modifiedAt == formatTime(doc.ModifiedAt) && available == boolToInt(doc.Available), nil
 }
 
-// removeMissing deletes indexed rows under root whose file no longer showed
-// up in the latest scan (seen).
-func removeMissing(db *sql.DB, root string, seen map[string]bool) (int, error) {
-	rootPrefix := filepath.ToSlash(root)
-
+// removeMissing deletes indexed rows whose file no longer showed up in the
+// latest scan (seen). Paths are relative to the document root, so every row
+// belongs to the current root.
+func removeMissing(db *sql.DB, seen map[string]bool) (int, error) {
 	rows, err := db.Query(`SELECT path FROM documents`)
 	if err != nil {
 		return 0, err
@@ -209,9 +238,6 @@ func removeMissing(db *sql.DB, root string, seen map[string]bool) (int, error) {
 		var path string
 		if err := rows.Scan(&path); err != nil {
 			return 0, err
-		}
-		if !strings.HasPrefix(path, rootPrefix) {
-			continue
 		}
 		if !seen[path] {
 			toDelete = append(toDelete, path)
@@ -227,6 +253,58 @@ func removeMissing(db *sql.DB, root string, seen map[string]bool) (int, error) {
 		}
 	}
 	return len(toDelete), nil
+}
+
+// MigrateAbsolutePaths rewrites documents.path values that were stored as
+// absolute paths below root (by versions before relative paths) into the
+// relative form, keeping each row's id — and with it its tags, description
+// and wiki links. It must run before the first Run with the new code: Run
+// would otherwise index every file again under its relative path and then
+// delete the old absolute rows, losing that metadata.
+//
+// Rows below a different root are left alone; Run removes them as missing,
+// just like the old code did when the root changed.
+func MigrateAbsolutePaths(db *sql.DB, root string) (int, error) {
+	prefix := strings.TrimSuffix(filepath.ToSlash(filepath.Clean(root)), "/") + "/"
+
+	rows, err := db.Query(`SELECT id, path FROM documents`)
+	if err != nil {
+		return 0, err
+	}
+	type row struct {
+		id   int64
+		path string
+	}
+	var toMigrate []row
+	for rows.Next() {
+		var r row
+		if err := rows.Scan(&r.id, &r.path); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		// Case-insensitive, like the Windows filesystem: the stored prefix
+		// may differ in case from how the root is spelled now.
+		if len(r.path) > len(prefix) && strings.EqualFold(r.path[:len(prefix)], prefix) {
+			toMigrate = append(toMigrate, r)
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
+
+	migrated := 0
+	for _, r := range toMigrate {
+		rel := r.path[len(prefix):]
+		if _, err := db.Exec(`UPDATE documents SET path = ? WHERE id = ?`, rel, r.id); err != nil {
+			// Only possible if a relative row for the same file already
+			// exists; the next Run then removes the old row as missing.
+			log.Printf("Index: Pfad %s konnte nicht umgestellt werden: %v", r.path, err)
+			continue
+		}
+		migrated++
+	}
+	return migrated, nil
 }
 
 func formatTime(t time.Time) string {

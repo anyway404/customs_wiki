@@ -13,6 +13,8 @@ import (
 	"strings"
 	"time"
 
+	"customswiki/internal/backup"
+	"customswiki/internal/config"
 	"customswiki/internal/customers"
 	"customswiki/internal/db"
 	"customswiki/internal/documents"
@@ -23,15 +25,18 @@ import (
 	"customswiki/web"
 )
 
-// TestDocumentsRoot wird spaeter ueber die Einstellungen konfigurierbar sein
-// (Phase 6). Fuer den Prototyp ist der Pfad fest auf den lokalen Testordner
-// gesetzt, der das spaeter synchronisierte OneDrive-/SharePoint-Verzeichnis
-// simuliert.
-const TestDocumentsRoot = `C:\CustomsWiki\TestDocuments`
+// documentsRoot is the shared document folder (the synced OneDrive/
+// SharePoint library) on this machine, resolved once at startup by
+// config.ResolveRoot. Document paths in the database and the API are
+// relative to it.
+var (
+	documentsRoot       string
+	documentsRootSource string
+)
 
 // WikiDocumentsFolder holds files attached to Wissensdatenbank-Artikel
 // (Zollentscheide, Sitzungsprotokolle, ...) that aren't specific to any one
-// customer. It's an ordinary folder under TestDocumentsRoot, so the existing
+// customer. It's an ordinary folder under documentsRoot, so the existing
 // scanner/upload/FTS pipeline (which groups documents by first-level
 // subfolder) handles it with no extra code — it's simply never added to the
 // customers table, so it never shows up in the Kunde filter/dropdowns, which
@@ -39,9 +44,9 @@ const TestDocumentsRoot = `C:\CustomsWiki\TestDocuments`
 const WikiDocumentsFolder = "Wissensdatenbank"
 
 type documentsResponse struct {
-	Root      string                `json:"root"`
-	Documents []documents.Document  `json:"documents"`
-	Error     string                `json:"error,omitempty"`
+	Root      string               `json:"root"`
+	Documents []documents.Document `json:"documents"`
+	Error     string               `json:"error,omitempty"`
 }
 
 func handleListDocuments(w http.ResponseWriter, r *http.Request) {
@@ -50,10 +55,10 @@ func handleListDocuments(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	docs, err := documents.ScanFolder(TestDocumentsRoot)
+	docs, err := documents.ScanFolder(documentsRoot)
 	w.Header().Set("Content-Type", "application/json")
 
-	resp := documentsResponse{Root: TestDocumentsRoot, Documents: docs}
+	resp := documentsResponse{Root: documentsRoot, Documents: docs}
 	if err != nil {
 		resp.Error = err.Error()
 		w.WriteHeader(http.StatusInternalServerError)
@@ -80,7 +85,7 @@ func handleOpenDocument(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set("Content-Type", "application/json")
 
-	if err := documents.Open(TestDocumentsRoot, body.Path); err != nil {
+	if err := documents.Open(documentsRoot, body.Path); err != nil {
 		w.WriteHeader(http.StatusBadRequest)
 		json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
 		return
@@ -98,7 +103,7 @@ func handleRunIndex(database *sql.DB) http.HandlerFunc {
 			http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
 			return
 		}
-		index.Run(database, TestDocumentsRoot, "manual")
+		index.Run(database, documentsRoot, "manual")
 		writeIndexStatus(w, database)
 	}
 }
@@ -157,7 +162,7 @@ func handleCustomers(database *sql.DB) http.HandlerFunc {
 				json.NewEncoder(w).Encode(map[string]string{"error": "Ungueltige Anfrage"})
 				return
 			}
-			created, err := customers.Create(database, TestDocumentsRoot, body)
+			created, err := customers.Create(database, documentsRoot, body)
 			if err != nil {
 				status := http.StatusInternalServerError
 				if err == customers.ErrNameRequired || err == customers.ErrNameTaken {
@@ -261,7 +266,7 @@ func handleUploadDocument(database *sql.DB) http.HandlerFunc {
 		}
 		defer file.Close()
 
-		path, size, modTime, err := documents.SaveUpload(TestDocumentsRoot, customerFolder, header.Filename, file)
+		path, size, modTime, err := documents.SaveUpload(documentsRoot, customerFolder, header.Filename, file)
 		if err != nil {
 			status := http.StatusInternalServerError
 			switch err {
@@ -277,7 +282,7 @@ func handleUploadDocument(database *sql.DB) http.HandlerFunc {
 			return
 		}
 
-		index.Run(database, TestDocumentsRoot, "upload")
+		index.Run(database, documentsRoot, "upload")
 
 		var documentID int64
 		if err := database.QueryRow(`SELECT id FROM documents WHERE path = ?`, path).Scan(&documentID); err != nil {
@@ -466,7 +471,7 @@ func handleDocumentByID(database *sql.DB) http.HandlerFunc {
 
 		targetPath := currentPath
 		if body.Customer != "" && body.Customer != currentCustomer {
-			newPath, err := documents.MoveToCustomer(TestDocumentsRoot, currentPath, body.Customer)
+			newPath, err := documents.MoveToCustomer(documentsRoot, currentPath, body.Customer)
 			if err != nil {
 				status := http.StatusInternalServerError
 				switch err {
@@ -480,7 +485,7 @@ func handleDocumentByID(database *sql.DB) http.HandlerFunc {
 				return
 			}
 			targetPath = newPath
-			index.Run(database, TestDocumentsRoot, "edit")
+			index.Run(database, documentsRoot, "edit")
 		}
 
 		var documentID int64
@@ -717,6 +722,79 @@ func handleSearch(database *sql.DB) http.HandlerFunc {
 	}
 }
 
+type backupsResponse struct {
+	Folder   string        `json:"folder"`
+	Database string        `json:"database"`
+	Keep     int           `json:"keep"`
+	Backups  []backup.Info `json:"backups"`
+	Created  *backup.Info  `json:"created,omitempty"`
+}
+
+// handleBackups lists existing database backups (GET) or creates a new one
+// right away (POST, the "Jetzt sichern" button). Both respond with the full
+// list so the settings page can simply re-render.
+func handleBackups(database *sql.DB, dir string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+
+		var created *backup.Info
+		switch r.Method {
+		case http.MethodGet:
+		case http.MethodPost:
+			info, err := backup.Create(database, dir)
+			if err != nil {
+				w.WriteHeader(http.StatusInternalServerError)
+				json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
+				return
+			}
+			log.Printf("Manuelles Backup erstellt: %s", info.Name)
+			created = &info
+		default:
+			http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
+			return
+		}
+
+		list, err := backup.List(dir)
+		if err != nil {
+			w.WriteHeader(http.StatusInternalServerError)
+			json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
+			return
+		}
+		dbPath, _ := db.Path()
+		json.NewEncoder(w).Encode(backupsResponse{
+			Folder:   dir,
+			Database: dbPath,
+			Keep:     backup.Keep,
+			Backups:  list,
+			Created:  created,
+		})
+	}
+}
+
+// handleOpenBackupFolder opens the backup folder in Windows Explorer.
+func handleOpenBackupFolder(dir string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method != http.MethodPost {
+			http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			w.WriteHeader(http.StatusInternalServerError)
+			json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
+			return
+		}
+		// explorer.exe returns exit code 1 even on success, so only a
+		// failure to launch it at all counts as an error.
+		if err := exec.Command("explorer", dir).Start(); err != nil {
+			w.WriteHeader(http.StatusInternalServerError)
+			json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
+			return
+		}
+		json.NewEncoder(w).Encode(map[string]string{"status": "ok"})
+	}
+}
+
 func main() {
 	database, err := db.Open()
 	if err != nil {
@@ -727,11 +805,20 @@ func main() {
 	dbPath, _ := db.Path()
 	log.Printf("SQLite-Datenbank bereit: %s", dbPath)
 
-	if err := os.MkdirAll(filepath.Join(TestDocumentsRoot, WikiDocumentsFolder), 0o755); err != nil {
+	documentsRoot, documentsRootSource = config.ResolveRoot()
+	log.Printf("Dokumentenordner: %s (%s)", documentsRoot, documentsRootSource)
+
+	if migrated, err := index.MigrateAbsolutePaths(database, documentsRoot); err != nil {
+		log.Printf("Umstellung auf relative Pfade fehlgeschlagen: %v", err)
+	} else if migrated > 0 {
+		log.Printf("%d Dokumentpfade auf relative Pfade umgestellt", migrated)
+	}
+
+	if err := os.MkdirAll(filepath.Join(documentsRoot, WikiDocumentsFolder), 0o755); err != nil {
 		log.Printf("Wissensdatenbank-Ordner konnte nicht erstellt werden: %v", err)
 	}
 
-	if result, err := index.Run(database, TestDocumentsRoot, "startup"); err != nil {
+	if result, err := index.Run(database, documentsRoot, "startup"); err != nil {
 		log.Printf("Initiale Indexierung fehlgeschlagen: %v", err)
 	} else {
 		log.Printf(
@@ -749,7 +836,7 @@ func main() {
 		ticker := time.NewTicker(scheduledScanInterval)
 		defer ticker.Stop()
 		for range ticker.C {
-			result, err := index.Run(database, TestDocumentsRoot, "scheduled")
+			result, err := index.Run(database, documentsRoot, "scheduled")
 			if err != nil {
 				log.Printf("Geplante Indexierung fehlgeschlagen: %v", err)
 				continue
@@ -763,14 +850,38 @@ func main() {
 		}
 	}()
 
+	// Automatic daily backup: checked at startup and then hourly, so it also
+	// happens when the app simply stays open for days. A backup is only
+	// created if the newest one is older than backupMaxAge.
+	const backupMaxAge = 24 * time.Hour
+	backupDir := backup.Dir(documentsRoot)
+	runAutoBackup := func() {
+		created, err := backup.EnsureRecent(database, backupDir, backupMaxAge)
+		if err != nil {
+			log.Printf("Automatisches Backup fehlgeschlagen: %v", err)
+		} else if created {
+			log.Printf("Automatisches Backup erstellt in %s", backupDir)
+		}
+	}
+	go func() {
+		runAutoBackup()
+		ticker := time.NewTicker(time.Hour)
+		defer ticker.Stop()
+		for range ticker.C {
+			runAutoBackup()
+		}
+	}()
+
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("/api/health", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(map[string]string{
-			"status":  "ok",
-			"service": "customs-wiki-backend",
-			"db":      dbPath,
+			"status":     "ok",
+			"service":    "customs-wiki-backend",
+			"db":         dbPath,
+			"root":       documentsRoot,
+			"rootSource": documentsRootSource,
 		})
 	})
 
@@ -788,6 +899,8 @@ func main() {
 	mux.HandleFunc("/api/wiki", handleWikiArticles(database))
 	mux.HandleFunc("/api/wiki/{id}", handleWikiArticleByID(database))
 	mux.HandleFunc("/api/wiki/{id}/documents", handleWikiArticleDocuments(database))
+	mux.HandleFunc("/api/backups", handleBackups(database, backupDir))
+	mux.HandleFunc("/api/backups/open-folder", handleOpenBackupFolder(backupDir))
 
 	frontendFS, err := fs.Sub(web.Dist, "dist")
 	if err != nil {
@@ -796,6 +909,9 @@ func main() {
 	mux.Handle("/", spaHandler(frontendFS))
 
 	addr := "127.0.0.1:8090"
+	if override := os.Getenv("CUSTOMSWIKI_ADDR"); override != "" {
+		addr = override
+	}
 	url := "http://" + addr
 
 	if os.Getenv("CUSTOMSWIKI_NO_BROWSER") == "" {

@@ -29,6 +29,14 @@ export default function Documents() {
   const [actionMessage, setActionMessage] = useState(null);
   const [lastLoad, setLastLoad] = useState(null);
   const [customers, setCustomers] = useState([]);
+  const [root, setRoot] = useState(null);
+
+  useEffect(() => {
+    fetch("/api/health")
+      .then((response) => response.json())
+      .then((data) => setRoot(data.root ?? null))
+      .catch(() => {});
+  }, []);
 
   const loadCustomers = useCallback(() => {
     fetch("/api/customers")
@@ -113,7 +121,7 @@ export default function Documents() {
       <div className="flex items-start justify-between gap-4">
         <div>
           <h1 className="text-xl font-semibold text-primary">Dokumentenarchiv</h1>
-          <p className="mt-1 text-sm text-slate-500">Testordner: C:\CustomsWiki\TestDocuments</p>
+          {root && <p className="mt-1 text-sm text-slate-500">Dokumentenordner: {root}</p>}
         </div>
         <button
           type="button"

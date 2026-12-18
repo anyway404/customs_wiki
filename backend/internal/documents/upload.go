@@ -10,11 +10,11 @@ import (
 )
 
 var (
-	ErrUnsupportedExtension = errors.New("Dateityp wird nicht unterstuetzt")
-	ErrAlreadyExists        = errors.New("Eine Datei mit diesem Namen existiert bereits fuer diesen Kunden")
-	ErrFileTooLarge         = errors.New("Datei ist zu gross")
+	ErrUnsupportedExtension  = errors.New("Dateityp wird nicht unterstuetzt")
+	ErrAlreadyExists         = errors.New("Eine Datei mit diesem Namen existiert bereits fuer diesen Kunden")
+	ErrFileTooLarge          = errors.New("Datei ist zu gross")
 	ErrCustomerFolderMissing = errors.New("Kundenordner existiert nicht")
-	ErrInvalidFilename      = errors.New("ungueltiger Dateiname")
+	ErrInvalidFilename       = errors.New("ungueltiger Dateiname")
 )
 
 var allowedUploadExtensions = map[string]bool{
@@ -34,8 +34,13 @@ const MaxUploadSize = 50 * 1024 * 1024
 // destination doesn't already exist (no silent overwrite — O_EXCL makes
 // this check atomic instead of a stat-then-write race). content is capped
 // at MaxUploadSize.
+//
+// The returned path is relative to root, as stored in the database.
 func SaveUpload(root, customerFolder, filename string, content io.Reader) (path string, size int64, modTime time.Time, err error) {
-	customerDir := filepath.Join(root, customerFolder)
+	customerDir, err := AbsPath(root, customerFolder)
+	if err != nil {
+		return "", 0, time.Time{}, ErrCustomerFolderMissing
+	}
 	info, statErr := os.Stat(customerDir)
 	if statErr != nil || !info.IsDir() {
 		return "", 0, time.Time{}, ErrCustomerFolderMissing
@@ -81,5 +86,9 @@ func SaveUpload(root, customerFolder, filename string, content io.Reader) (path 
 		return "", 0, time.Time{}, err
 	}
 
-	return filepath.ToSlash(destPath), finalInfo.Size(), finalInfo.ModTime(), nil
+	relPath, err := RelPath(root, destPath)
+	if err != nil {
+		return "", 0, time.Time{}, err
+	}
+	return relPath, finalInfo.Size(), finalInfo.ModTime(), nil
 }

@@ -6,6 +6,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"customswiki/internal/config"
 )
 
 type Document struct {
@@ -17,6 +19,10 @@ type Document struct {
 	ModifiedAt time.Time `json:"modifiedAt"`
 	Available  bool      `json:"available"`
 }
+
+// BackupFolderName is the subfolder of the document root used for database
+// backups (must match backup.FolderName); ScanFolder skips it.
+const BackupFolderName = "_Backups"
 
 var extensionTypes = map[string]string{
 	".pdf":  "pdf",
@@ -55,7 +61,8 @@ func isCloudPlaceholder(path string) bool {
 }
 
 // ScanFolder walks root recursively and returns metadata for every regular
-// file found. The first path segment below root is used as the "customer"
+// file found, with Path relative to root (see AbsPath). The first path
+// segment below root is used as the "customer"
 // grouping, matching the convention of one subfolder per customer.
 // Unreadable entries are skipped rather than aborting the whole scan, so a
 // single broken file never blocks the rest of the archive from being shown.
@@ -67,6 +74,12 @@ func ScanFolder(root string) ([]Document, error) {
 			return nil
 		}
 		if d.IsDir() {
+			// The backup folder and the app's own folder live inside the
+			// document root (so they get synced along with the documents),
+			// but their contents are not documents.
+			if (d.Name() == BackupFolderName || d.Name() == config.AppFolderName) && filepath.Dir(path) == filepath.Clean(root) {
+				return filepath.SkipDir
+			}
 			return nil
 		}
 
@@ -87,7 +100,7 @@ func ScanFolder(root string) ([]Document, error) {
 
 		docs = append(docs, Document{
 			Name:       d.Name(),
-			Path:       filepath.ToSlash(path),
+			Path:       filepath.ToSlash(rel),
 			Type:       documentType(filepath.Ext(d.Name())),
 			Customer:   customer,
 			Size:       info.Size(),
