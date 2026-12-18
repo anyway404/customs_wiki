@@ -3,16 +3,10 @@ import { useCallback, useEffect, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import SearchResultCard from "../components/search/SearchResultCard";
 import UploadDialog from "../components/documents/UploadDialog";
+import { apiGet, apiSend, openDocument } from "../api";
+import { formatDate } from "../utils/format";
 
 const WIKI_DOCUMENTS_FOLDER = "Wissensdatenbank";
-
-function formatDate(isoDateTime) {
-  return new Date(isoDateTime).toLocaleDateString("de-CH", {
-    day: "2-digit",
-    month: "2-digit",
-    year: "numeric",
-  });
-}
 
 export default function WikiArticleDetail() {
   const { articleId } = useParams();
@@ -26,16 +20,10 @@ export default function WikiArticleDetail() {
     setNotFound(false);
     setLoadError(null);
     try {
-      const response = await fetch(`/api/wiki/${articleId}`);
-      if (response.status === 404) {
-        setNotFound(true);
-        return;
-      }
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.error || "Artikel konnte nicht geladen werden.");
-      setArticle(data);
+      setArticle(await apiGet(`/api/wiki/${articleId}`, { errorMessage: "Artikel konnte nicht geladen werden." }));
     } catch (err) {
-      setLoadError(err instanceof TypeError ? "Backend nicht erreichbar." : err.message);
+      if (err.status === 404) setNotFound(true);
+      else setLoadError(err.message);
     }
   }, [articleId]);
 
@@ -47,12 +35,12 @@ export default function WikiArticleDetail() {
     const confirmed = window.confirm(`Artikel "${article.title}" wirklich löschen?`);
     if (!confirmed) return;
     try {
-      const response = await fetch(`/api/wiki/${articleId}`, { method: "DELETE" });
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.error || "Artikel konnte nicht gelöscht werden.");
+      await apiSend(`/api/wiki/${articleId}`, "DELETE", undefined, {
+        errorMessage: "Artikel konnte nicht gelöscht werden.",
+      });
       navigate("/wissen");
     } catch (err) {
-      setLoadError(err instanceof TypeError ? "Backend nicht erreichbar." : err.message);
+      setLoadError(err.message);
     }
   }
 
@@ -64,29 +52,22 @@ export default function WikiArticleDetail() {
     const existingIds = (article.documents ?? []).map((doc) => doc.id);
     const documentIds = uploaded?.id ? [...existingIds, uploaded.id] : existingIds;
     try {
-      const response = await fetch(`/api/wiki/${articleId}/documents`, {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ documentIds }),
-      });
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.error || "Dokument konnte nicht verknüpft werden.");
-      setArticle(data);
+      const updated = await apiSend(
+        `/api/wiki/${articleId}/documents`,
+        "PUT",
+        { documentIds },
+        { errorMessage: "Dokument konnte nicht verknüpft werden." },
+      );
+      setArticle(updated);
     } catch (err) {
-      setLoadError(err instanceof TypeError ? "Backend nicht erreichbar." : err.message);
+      setLoadError(err.message);
     }
   }
 
   async function handleOpenDocument(document) {
     setOpenMessage(null);
     try {
-      const response = await fetch("/api/documents/open", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ path: document.path }),
-      });
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.error || "Dokument konnte nicht geöffnet werden.");
+      await openDocument(document.path);
       setOpenMessage({ type: "success", text: `„${document.name}“ wird geöffnet …` });
     } catch (err) {
       setOpenMessage({ type: "error", text: err.message });

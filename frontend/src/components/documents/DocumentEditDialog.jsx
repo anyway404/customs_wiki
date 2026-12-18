@@ -1,5 +1,6 @@
 import { Plus, X } from "lucide-react";
 import { useEffect, useState } from "react";
+import { apiGet, apiSend } from "../../api";
 
 // Edits an already-indexed document's customer assignment, tags, and
 // description via PUT /api/documents/{id}. Reassigning the customer here
@@ -17,12 +18,10 @@ export default function DocumentEditDialog({ document, onClose, onSaved }) {
   const [error, setError] = useState(null);
 
   useEffect(() => {
-    fetch("/api/customers")
-      .then((response) => response.json())
+    apiGet("/api/customers")
       .then((data) => setCustomers(data.customers ?? []))
       .catch(() => {});
-    fetch("/api/tags")
-      .then((response) => response.json())
+    apiGet("/api/tags")
       .then((data) => setTagSuggestions((data.tags ?? []).map((tag) => tag.name)))
       .catch(() => {});
   }, []);
@@ -43,16 +42,15 @@ export default function DocumentEditDialog({ document, onClose, onSaved }) {
     setSubmitting(true);
     setError(null);
     try {
-      const response = await fetch(`/api/documents/${document.id}`, {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ customer: customerFolder, tags, description }),
-      });
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.error || "Dokument konnte nicht gespeichert werden.");
-      onSaved(data);
+      const saved = await apiSend(
+        `/api/documents/${document.id}`,
+        "PUT",
+        { customer: customerFolder, tags, description },
+        { errorMessage: "Dokument konnte nicht gespeichert werden." },
+      );
+      onSaved(saved);
     } catch (err) {
-      setError(err instanceof TypeError ? "Backend nicht erreichbar." : err.message);
+      setError(err.message);
     } finally {
       setSubmitting(false);
     }

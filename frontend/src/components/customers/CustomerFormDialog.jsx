@@ -1,5 +1,6 @@
 import { X } from "lucide-react";
 import { useState } from "react";
+import { apiSend } from "../../api";
 
 const fields = [
   { name: "number", label: "Kundennummer" },
@@ -46,16 +47,15 @@ export default function CustomerFormDialog({ customer = null, onClose, onSaved }
     setSubmitting(true);
     setError(null);
     try {
-      const response = await fetch(isEdit ? `/api/customers/${customer.id}` : "/api/customers", {
-        method: isEdit ? "PUT" : "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(form),
-      });
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.error || "Kunde konnte nicht gespeichert werden.");
-      onSaved(data);
+      const saved = await apiSend(
+        isEdit ? `/api/customers/${customer.id}` : "/api/customers",
+        isEdit ? "PUT" : "POST",
+        form,
+        { errorMessage: "Kunde konnte nicht gespeichert werden." },
+      );
+      onSaved(saved);
     } catch (err) {
-      setError(err instanceof TypeError ? "Backend nicht erreichbar." : err.message);
+      setError(err.message);
     } finally {
       setSubmitting(false);
     }

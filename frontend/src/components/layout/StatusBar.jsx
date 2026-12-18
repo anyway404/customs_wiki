@@ -1,15 +1,7 @@
 import { RefreshCw } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
-
-function formatDateTime(iso) {
-  return new Date(iso).toLocaleString("de-CH", {
-    day: "2-digit",
-    month: "2-digit",
-    year: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
-}
+import { apiGet, apiSend } from "../../api";
+import { formatDateTime } from "../../utils/format";
 
 const triggerLabels = {
   startup: "beim Start",
@@ -35,8 +27,7 @@ export default function StatusBar() {
 
   const loadPublishState = useCallback(async () => {
     try {
-      const response = await fetch("/api/publish");
-      if (response.ok) setPublish(await response.json());
+      setPublish(await apiGet("/api/publish"));
     } catch {
       // The index status below reports an unreachable backend.
     }
@@ -45,13 +36,10 @@ export default function StatusBar() {
   const loadStatus = useCallback(async () => {
     loadPublishState();
     try {
-      const response = await fetch("/api/index/status");
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.error || "Status konnte nicht geladen werden.");
-      setStatus(data);
+      setStatus(await apiGet("/api/index/status", { errorMessage: "Status konnte nicht geladen werden." }));
       setError(null);
     } catch (err) {
-      setError(err instanceof TypeError ? "Backend nicht erreichbar." : err.message);
+      setError(err.message);
     }
   }, [loadPublishState]);
 
@@ -67,14 +55,11 @@ export default function StatusBar() {
   async function handleReindex() {
     setLoading(true);
     try {
-      const response = await fetch("/api/index/run", { method: "POST" });
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.error || "Neuindexierung fehlgeschlagen.");
-      setStatus(data);
+      setStatus(await apiSend("/api/index/run", "POST", undefined, { errorMessage: "Neuindexierung fehlgeschlagen." }));
       setError(null);
       loadPublishState();
     } catch (err) {
-      setError(err instanceof TypeError ? "Backend nicht erreichbar." : err.message);
+      setError(err.message);
     } finally {
       setLoading(false);
     }

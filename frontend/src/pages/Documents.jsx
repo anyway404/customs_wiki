@@ -2,6 +2,8 @@ import { AlertTriangle, RefreshCw } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import UploadDialog from "../components/documents/UploadDialog";
 import SearchResultCard from "../components/search/SearchResultCard";
+import { apiGet, apiSend, openDocument } from "../api";
+import { formatDateTime } from "../utils/format";
 
 const typeFilters = [
   { value: "pdf", label: "PDF" },
@@ -9,16 +11,6 @@ const typeFilters = [
   { value: "excel", label: "Excel" },
   { value: "email", label: "E-Mail" },
 ];
-
-function formatDateTime(iso) {
-  return new Date(iso).toLocaleString("de-CH", {
-    day: "2-digit",
-    month: "2-digit",
-    year: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
-}
 
 export default function Documents() {
   const [documents, setDocuments] = useState([]);
@@ -32,15 +24,13 @@ export default function Documents() {
   const [root, setRoot] = useState(null);
 
   useEffect(() => {
-    fetch("/api/health")
-      .then((response) => response.json())
+    apiGet("/api/health")
       .then((data) => setRoot(data.root ?? null))
       .catch(() => {});
   }, []);
 
   const loadCustomers = useCallback(() => {
-    fetch("/api/customers")
-      .then((response) => response.json())
+    apiGet("/api/customers")
       .then((data) => setCustomers(data.customers ?? []))
       .catch(() => {});
   }, []);
@@ -49,17 +39,11 @@ export default function Documents() {
     setLoading(true);
     setLoadError(null);
     try {
-      const response = await fetch("/api/search");
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.error || "Dokumente konnten nicht geladen werden.");
+      const data = await apiGet("/api/search", { errorMessage: "Dokumente konnten nicht geladen werden." });
       setDocuments(data.results ?? []);
       setLastLoad(new Date());
     } catch (error) {
-      setLoadError(
-        error instanceof TypeError
-          ? "Backend nicht erreichbar. Läuft der Go-Server auf Port 8090?"
-          : error.message,
-      );
+      setLoadError(error.message);
     } finally {
       setLoading(false);
     }
@@ -76,9 +60,9 @@ export default function Documents() {
   async function handleReindexAndReload() {
     setReindexing(true);
     try {
-      await fetch("/api/index/run", { method: "POST" });
+      await apiSend("/api/index/run", "POST");
     } catch {
-      // loadDocuments below will surface a "backend unreachable" error if this failed
+      // loadDocuments below surfaces an unreachable backend.
     }
     await loadDocuments();
     setReindexing(false);
@@ -97,13 +81,7 @@ export default function Documents() {
   async function handleOpen(document) {
     setActionMessage(null);
     try {
-      const response = await fetch("/api/documents/open", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ path: document.path }),
-      });
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.error || "Dokument konnte nicht geöffnet werden.");
+      await openDocument(document.path);
       setActionMessage({ type: "success", text: `„${document.name}“ wird geöffnet …` });
     } catch (error) {
       setActionMessage({ type: "error", text: error.message });
@@ -198,7 +176,7 @@ export default function Documents() {
           </div>
 
           {lastLoad && (
-            <p className="text-xs text-slate-400">Zuletzt geladen: {formatDateTime(lastLoad.toISOString())}</p>
+            <p className="text-xs text-slate-400">Zuletzt geladen: {formatDateTime(lastLoad)}</p>
           )}
         </>
       )}

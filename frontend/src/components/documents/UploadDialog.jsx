@@ -1,13 +1,9 @@
 import { CheckCircle2, Plus, UploadCloud, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
+import { apiGet, apiSend } from "../../api";
+import { formatSize } from "../../utils/format";
 
 const ACCEPTED_EXTENSIONS = [".pdf", ".doc", ".docx", ".xls", ".xlsx", ".eml", ".txt"];
-
-function formatSize(bytes) {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
-}
 
 function emptyForm(fixedCustomer) {
   return {
@@ -36,8 +32,7 @@ export default function UploadDialog({ customers = [], fixedCustomer = null, onU
 
   useEffect(() => {
     if (!open) return;
-    fetch("/api/tags")
-      .then((response) => response.json())
+    apiGet("/api/tags")
       .then((data) => setTagSuggestions((data.tags ?? []).map((tag) => tag.name)))
       .catch(() => {});
   }, [open]);
@@ -92,15 +87,15 @@ export default function UploadDialog({ customers = [], fixedCustomer = null, onU
       body.append("tags", form.tags.join(","));
       body.append("description", form.description);
 
-      const response = await fetch("/api/documents/upload", { method: "POST", body });
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.error || "Upload fehlgeschlagen.");
+      const uploaded = await apiSend("/api/documents/upload", "POST", body, {
+        errorMessage: "Upload fehlgeschlagen.",
+      });
 
-      setSuccess(`„${data.name}“ wurde hochgeladen und ist jetzt durchsuchbar.`);
+      setSuccess(`„${uploaded.name}“ wurde hochgeladen und ist jetzt durchsuchbar.`);
       reset();
-      onUploaded?.(data);
+      onUploaded?.(uploaded);
     } catch (err) {
-      setError(err instanceof TypeError ? "Backend nicht erreichbar." : err.message);
+      setError(err.message);
     } finally {
       setSubmitting(false);
     }

@@ -1,6 +1,7 @@
 import { Plus } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import TagRow from "../components/tags/TagRow";
+import { apiGet, apiSend } from "../api";
 
 export default function Tags() {
   const [tagList, setTagList] = useState([]);
@@ -12,13 +13,11 @@ export default function Tags() {
   const loadTags = useCallback(async () => {
     setLoading(true);
     try {
-      const response = await fetch("/api/tags");
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.error || "Tags konnten nicht geladen werden.");
+      const data = await apiGet("/api/tags", { errorMessage: "Tags konnten nicht geladen werden." });
       setTagList(data.tags ?? []);
       setLoadError(null);
     } catch (err) {
-      setLoadError(err instanceof TypeError ? "Backend nicht erreichbar. Läuft der Go-Server auf Port 8090?" : err.message);
+      setLoadError(err.message);
     } finally {
       setLoading(false);
     }
@@ -36,13 +35,7 @@ export default function Tags() {
       return;
     }
     try {
-      const response = await fetch("/api/tags", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name: trimmed }),
-      });
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.error || "Tag konnte nicht angelegt werden.");
+      await apiSend("/api/tags", "POST", { name: trimmed }, { errorMessage: "Tag konnte nicht angelegt werden." });
       setNewTagName("");
       setCreateError(null);
       loadTags();
@@ -53,17 +46,11 @@ export default function Tags() {
 
   async function handleRename(id, newName) {
     try {
-      const response = await fetch(`/api/tags/${id}`, {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name: newName }),
-      });
-      const data = await response.json();
-      if (!response.ok) return { error: data.error || "Tag konnte nicht umbenannt werden." };
+      await apiSend(`/api/tags/${id}`, "PUT", { name: newName }, { errorMessage: "Tag konnte nicht umbenannt werden." });
       loadTags();
       return {};
-    } catch {
-      return { error: "Backend nicht erreichbar." };
+    } catch (err) {
+      return { error: err.message };
     }
   }
 
@@ -74,11 +61,7 @@ export default function Tags() {
     if (!confirmed) return;
 
     try {
-      const response = await fetch(`/api/tags/${id}`, { method: "DELETE" });
-      if (!response.ok) {
-        const data = await response.json();
-        throw new Error(data.error || "Tag konnte nicht gelöscht werden.");
-      }
+      await apiSend(`/api/tags/${id}`, "DELETE", undefined, { errorMessage: "Tag konnte nicht gelöscht werden." });
       loadTags();
     } catch (err) {
       setLoadError(err.message);

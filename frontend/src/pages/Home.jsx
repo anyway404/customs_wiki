@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { useOutletContext } from "react-router-dom";
+import { apiGet, openDocument } from "../api";
 import CustomerOverview from "../components/home/CustomerOverview";
 import FeatureCards from "../components/home/FeatureCards";
 import FilterPanel from "../components/home/FilterPanel";
@@ -20,12 +21,10 @@ export default function Home() {
   const [openMessage, setOpenMessage] = useState(null);
 
   const loadCustomersAndTags = useCallback(() => {
-    fetch("/api/customers")
-      .then((response) => response.json())
+    apiGet("/api/customers")
       .then((data) => setAllCustomers(data.customers ?? []))
       .catch(() => {});
-    fetch("/api/tags")
-      .then((response) => response.json())
+    apiGet("/api/tags")
       .then((data) => setAllTags((data.tags ?? []).map((tag) => tag.name)))
       .catch(() => {});
   }, []);
@@ -54,10 +53,8 @@ export default function Home() {
       if (selectedTypes.size === 1) params.set("type", [...selectedTypes][0]);
       if (selectedTags.size > 0) params.set("tags", [...selectedTags].join(","));
 
-      fetch(`/api/search?${params.toString()}`, { signal })
-        .then((response) => response.json())
+      apiGet(`/api/search?${params.toString()}`, { signal })
         .then((data) => {
-          if (data.error) throw new Error(data.error);
           let docs = data.results ?? [];
           if (selectedTypes.size > 1) {
             docs = docs.filter((doc) => selectedTypes.has(doc.type));
@@ -66,11 +63,7 @@ export default function Home() {
         })
         .catch((error) => {
           if (error.name === "AbortError") return;
-          setSearchError(
-            error instanceof TypeError
-              ? "Backend nicht erreichbar. Läuft der Go-Server auf Port 8090?"
-              : error.message,
-          );
+          setSearchError(error.message);
         })
         .finally(() => setLoading(false));
     },
@@ -135,13 +128,7 @@ export default function Home() {
   async function handleOpenDocument(document) {
     setOpenMessage(null);
     try {
-      const response = await fetch("/api/documents/open", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ path: document.path }),
-      });
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.error || "Dokument konnte nicht geöffnet werden.");
+      await openDocument(document.path);
       setOpenMessage({ type: "success", text: `„${document.name}“ wird geöffnet …` });
     } catch (error) {
       setOpenMessage({ type: "error", text: error.message });

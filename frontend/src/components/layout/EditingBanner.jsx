@@ -1,26 +1,14 @@
 import { AlertTriangle, Lock, PencilLine } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
+import { apiGet, apiSend, isBackendUnreachable } from "../../api";
+import { formatDateTime } from "../../utils/format";
 
 // Polled so a colleague starting or ending an editing session shows up
 // without a reload. The shared files sync via OneDrive with a delay of
 // seconds to minutes, so polling faster would not make this more current.
 const POLL_INTERVAL_MS = 15000;
 
-function formatTime(iso) {
-  return new Date(iso).toLocaleString("de-CH", {
-    day: "2-digit",
-    month: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
-}
-
-async function requestJSON(url, method = "GET") {
-  const response = await fetch(url, { method });
-  const data = await response.json();
-  if (!response.ok) throw new Error(data.error || "Bearbeitungsstatus konnte nicht geladen werden.");
-  return data;
-}
+const STATUS_ERROR = "Bearbeitungsstatus konnte nicht geladen werden.";
 
 const bannerStyles = {
   info: "border-sky-200 bg-sky-50 text-sky-800",
@@ -63,7 +51,7 @@ function ConflictBanner({ published, busy, onDiscard, onForce }) {
   function confirmDiscard() {
     const confirmed = window.confirm(
       `Ihre noch nicht veröffentlichten Änderungen werden verworfen und der Stand von ${published.user} ` +
-        `(${formatTime(published.publishedAt)}) übernommen.\n\nFortfahren?`,
+        `(${formatDateTime(published.publishedAt)}) übernommen.\n\nFortfahren?`,
     );
     if (confirmed) onDiscard();
   }
@@ -71,7 +59,7 @@ function ConflictBanner({ published, busy, onDiscard, onForce }) {
   function confirmForce() {
     const confirmed = window.confirm(
       `Ihr Stand wird veröffentlicht und ersetzt den Stand von ${published.user} ` +
-        `(${formatTime(published.publishedAt)}). Dessen Änderungen gehen dabei verloren.\n\nFortfahren?`,
+        `(${formatDateTime(published.publishedAt)}). Dessen Änderungen gehen dabei verloren.\n\nFortfahren?`,
     );
     if (confirmed) onForce();
   }
@@ -91,7 +79,7 @@ function ConflictBanner({ published, busy, onDiscard, onForce }) {
         </>
       }
     >
-      {published.user} (PC {published.machine}) hat am {formatTime(published.publishedAt)} einen neueren Stand
+      {published.user} (PC {published.machine}) hat am {formatDateTime(published.publishedAt)} einen neueren Stand
       veröffentlicht, während hier noch unveröffentlichte Änderungen liegen. Welcher Stand soll gelten?
     </Banner>
   );
@@ -117,7 +105,7 @@ function HeldByOtherBanner({ holder, busy, onTakeOver }) {
         </BannerButton>
       }
     >
-      {holder.user} (PC {holder.machine}) bearbeitet gerade seit {formatTime(holder.acquiredAt)}. Änderungen sind bis
+      {holder.user} (PC {holder.machine}) bearbeitet gerade seit {formatDateTime(holder.acquiredAt)}. Änderungen sind bis
       dahin gesperrt, Suchen funktioniert normal.
     </Banner>
   );
@@ -129,7 +117,7 @@ function OwnSessionBanner({ publish, busy, onEnd }) {
     : publish?.pending
       ? "Änderungen werden in Kürze für alle veröffentlicht."
       : publish?.published
-        ? `Alle Änderungen veröffentlicht (${formatTime(publish.published.publishedAt)}).`
+        ? `Alle Änderungen veröffentlicht (${formatDateTime(publish.published.publishedAt)}).`
         : "";
 
   return (
@@ -159,14 +147,15 @@ export default function EditingBanner() {
   const loadStatus = useCallback(async () => {
     try {
       const [lockStatus, publishStatus] = await Promise.all([
-        requestJSON("/api/edit-lock"),
-        requestJSON("/api/publish"),
+        apiGet("/api/edit-lock", { errorMessage: STATUS_ERROR }),
+        apiGet("/api/publish", { errorMessage: STATUS_ERROR }),
       ]);
       setLock(lockStatus);
       setPublish(publishStatus);
       setError(null);
     } catch (err) {
-      setError(err instanceof TypeError ? null : err.message);
+      // The status bar already reports an unreachable backend.
+      setError(isBackendUnreachable(err) ? null : err.message);
     }
   }, []);
 
@@ -183,7 +172,7 @@ export default function EditingBanner() {
   async function runAction(url, method) {
     setBusy(true);
     try {
-      await requestJSON(url, method);
+      await apiSend(url, method, undefined, { errorMessage: STATUS_ERROR });
       await loadStatus();
     } catch (err) {
       setError(err.message);

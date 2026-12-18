@@ -2,6 +2,7 @@ import { AlertTriangle, Plus, Search } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import ArticleCard from "../components/wiki/ArticleCard";
+import { apiGet } from "../api";
 import { wikiCategories } from "../constants/wikiCategories";
 
 export default function Wiki() {
@@ -16,12 +17,10 @@ export default function Wiki() {
     setLoading(true);
     setLoadError(null);
     try {
-      const response = await fetch("/api/wiki");
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.error || "Artikel konnten nicht geladen werden.");
+      const data = await apiGet("/api/wiki", { errorMessage: "Artikel konnten nicht geladen werden." });
       setArticles(data.articles ?? []);
     } catch (err) {
-      setLoadError(err instanceof TypeError ? "Backend nicht erreichbar." : err.message);
+      setLoadError(err.message);
     } finally {
       setLoading(false);
     }

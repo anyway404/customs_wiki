@@ -3,14 +3,7 @@ import { useState } from "react";
 import { Link } from "react-router-dom";
 import DocumentEditDialog from "../documents/DocumentEditDialog";
 import DocumentTypeIcon from "../documents/DocumentTypeIcon";
-
-function formatDate(isoDateTime) {
-  return new Date(isoDateTime).toLocaleDateString("de-CH", {
-    day: "2-digit",
-    month: "2-digit",
-    year: "numeric",
-  });
-}
+import { formatDate } from "../../utils/format";
 
 // The backend wraps matched search terms in \x01...\x02 control characters
 // rather than HTML tags, specifically so this can stay plain React text

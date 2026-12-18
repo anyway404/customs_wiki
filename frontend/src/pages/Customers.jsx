@@ -1,6 +1,7 @@
 import { Plus, Search } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
+import { apiGet } from "../api";
 import CustomerCard from "../components/customers/CustomerCard";
 import CustomerFormDialog from "../components/customers/CustomerFormDialog";
 
@@ -15,13 +16,11 @@ export default function Customers() {
   const loadCustomers = useCallback(async () => {
     setLoading(true);
     try {
-      const response = await fetch("/api/customers");
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.error || "Kunden konnten nicht geladen werden.");
+      const data = await apiGet("/api/customers", { errorMessage: "Kunden konnten nicht geladen werden." });
       setCustomers(data.customers ?? []);
       setError(null);
     } catch (err) {
-      setError(err instanceof TypeError ? "Backend nicht erreichbar. Läuft der Go-Server auf Port 8090?" : err.message);
+      setError(err.message);
     } finally {
       setLoading(false);
     }

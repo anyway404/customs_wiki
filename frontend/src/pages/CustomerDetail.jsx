@@ -1,6 +1,7 @@
 import { ArrowLeft } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useParams } from "react-router-dom";
+import { apiGet, openDocument } from "../api";
 import CustomerDocumentsList from "../components/customers/CustomerDocumentsList";
 import CustomerFormDialog from "../components/customers/CustomerFormDialog";
 import CustomerInfoPanel from "../components/customers/CustomerInfoPanel";
@@ -20,24 +21,16 @@ export default function CustomerDetail() {
     setNotFound(false);
     setLoadError(null);
     try {
-      const response = await fetch(`/api/customers/${customerId}`);
-      if (response.status === 404) {
-        setNotFound(true);
-        return;
-      }
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.error || "Kunde konnte nicht geladen werden.");
-      setCustomer(data);
+      setCustomer(await apiGet(`/api/customers/${customerId}`, { errorMessage: "Kunde konnte nicht geladen werden." }));
     } catch (err) {
-      setLoadError(err instanceof TypeError ? "Backend nicht erreichbar." : err.message);
+      if (err.status === 404) setNotFound(true);
+      else setLoadError(err.message);
     }
   }, [customerId]);
 
   const loadDocuments = useCallback(async (folderName) => {
     try {
-      const response = await fetch(`/api/search?customer=${encodeURIComponent(folderName)}`);
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.error || "Dokumente konnten nicht geladen werden.");
+      const data = await apiGet(`/api/search?customer=${encodeURIComponent(folderName)}`);
       setCustomerDocuments(data.results ?? []);
     } catch {
       setCustomerDocuments([]);
@@ -61,13 +54,7 @@ export default function CustomerDetail() {
   async function handleOpenDocument(document) {
     setOpenMessage(null);
     try {
-      const response = await fetch("/api/documents/open", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ path: document.path }),
-      });
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.error || "Dokument konnte nicht geöffnet werden.");
+      await openDocument(document.path);
       setOpenMessage({ type: "success", text: `„${document.name}“ wird geöffnet …` });
     } catch (err) {
       setOpenMessage({ type: "error", text: err.message });

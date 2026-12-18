@@ -1,6 +1,7 @@
 import { ArrowLeft } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
+import { apiGet, apiSend } from "../api";
 import { wikiCategories } from "../constants/wikiCategories";
 
 export default function WikiEditor() {
@@ -18,19 +19,16 @@ export default function WikiEditor() {
 
   useEffect(() => {
     if (!isEditing) return;
-    fetch(`/api/wiki/${articleId}`)
-      .then(async (response) => {
-        if (response.status === 404) {
-          setNotFound(true);
-          return;
-        }
-        const data = await response.json();
-        if (!response.ok) throw new Error(data.error || "Artikel konnte nicht geladen werden.");
-        setTitle(data.title);
-        setCategory(data.category);
-        setContent(data.content);
+    apiGet(`/api/wiki/${articleId}`, { errorMessage: "Artikel konnte nicht geladen werden." })
+      .then((article) => {
+        setTitle(article.title);
+        setCategory(article.category);
+        setContent(article.content);
       })
-      .catch((err) => setError(err instanceof TypeError ? "Backend nicht erreichbar." : err.message))
+      .catch((err) => {
+        if (err.status === 404) setNotFound(true);
+        else setError(err.message);
+      })
       .finally(() => setLoading(false));
   }, [articleId, isEditing]);
 
@@ -63,16 +61,15 @@ export default function WikiEditor() {
     setSubmitting(true);
     setError(null);
     try {
-      const response = await fetch(isEditing ? `/api/wiki/${articleId}` : "/api/wiki", {
-        method: isEditing ? "PUT" : "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ title: title.trim(), category, content }),
-      });
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.error || "Artikel konnte nicht gespeichert werden.");
-      navigate(`/wissen/${data.id}`);
+      const saved = await apiSend(
+        isEditing ? `/api/wiki/${articleId}` : "/api/wiki",
+        isEditing ? "PUT" : "POST",
+        { title: title.trim(), category, content },
+        { errorMessage: "Artikel konnte nicht gespeichert werden." },
+      );
+      navigate(`/wissen/${saved.id}`);
     } catch (err) {
-      setError(err instanceof TypeError ? "Backend nicht erreichbar." : err.message);
+      setError(err.message);
       setSubmitting(false);
     }
   }

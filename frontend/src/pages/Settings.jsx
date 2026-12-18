@@ -1,22 +1,7 @@
 import { DatabaseBackup, HardDrive, History } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
-
-function formatDateTime(iso) {
-  return new Date(iso).toLocaleString("de-CH", {
-    day: "2-digit",
-    month: "2-digit",
-    year: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
-}
-
-async function requestJSON(url, options) {
-  const response = await fetch(url, options);
-  const data = await response.json();
-  if (!response.ok) throw new Error(data.error || "Anfrage fehlgeschlagen.");
-  return data;
-}
+import { apiGet, apiSend } from "../api";
+import { formatDateTime } from "../utils/format";
 
 function Section({ icon: Icon, title, description, children }) {
   return (
@@ -85,13 +70,13 @@ function RestoreSection({ onRestored }) {
     try {
       const body = new FormData();
       body.append("file", file);
-      await requestJSON("/api/publish/restore", { method: "POST", body });
+      await apiSend("/api/publish/restore", "POST", body);
       setMessage("Der ältere Stand wurde wiederhergestellt und für alle veröffentlicht.");
       setFile(null);
       fileInput.current.value = "";
       onRestored();
     } catch (err) {
-      setError(err instanceof TypeError ? "Backend nicht erreichbar." : err.message);
+      setError(err.message);
     } finally {
       setRestoring(false);
     }
@@ -147,12 +132,12 @@ export default function Settings() {
 
   const loadStatus = useCallback(async () => {
     try {
-      const [healthStatus, publishStatus] = await Promise.all([requestJSON("/api/health"), requestJSON("/api/publish")]);
+      const [healthStatus, publishStatus] = await Promise.all([apiGet("/api/health"), apiGet("/api/publish")]);
       setHealth(healthStatus);
       setPublish(publishStatus);
       setError(null);
     } catch (err) {
-      setError(err instanceof TypeError ? "Backend nicht erreichbar." : err.message);
+      setError(err.message);
     }
   }, []);
 

@@ -1,13 +1,6 @@
 import { ChevronRight, FileText, Paperclip } from "lucide-react";
 import { useNavigate } from "react-router-dom";
-
-function formatDate(isoDateTime) {
-  return new Date(isoDateTime).toLocaleDateString("de-CH", {
-    day: "2-digit",
-    month: "2-digit",
-    year: "numeric",
-  });
-}
+import { formatDate } from "../../utils/format";
 
 function excerpt(content) {
   const firstLine = content.split("\n").find((line) => line.trim().length > 0) ?? "";
