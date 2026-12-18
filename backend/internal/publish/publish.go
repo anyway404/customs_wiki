@@ -73,8 +73,13 @@ type Status struct {
 	Published    *Info  `json:"published"`
 	LocalVersion string `json:"localVersion"`
 	Pending      bool   `json:"pending"`
-	Conflict     bool   `json:"conflict"`
-	LastError    string `json:"lastError,omitempty"`
+	// Outdated means a newer state was published that this machine will
+	// adopt (it has no unpublished changes of its own).
+	Outdated bool `json:"outdated"`
+	// Conflict means a newer state was published while this machine has
+	// unpublished changes; a person has to decide which one wins.
+	Conflict  bool   `json:"conflict"`
+	LastError string `json:"lastError,omitempty"`
 }
 
 // Publisher publishes the local database and adopts published ones.
@@ -113,11 +118,7 @@ func (p *Publisher) Status() (Status, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
-	published, err := readInfo(p.infoPath)
-	if err != nil {
-		return Status{}, err
-	}
-	local, err := loadState(p.database)
+	published, local, err := p.compareLocked()
 	if err != nil {
 		return Status{}, err
 	}
@@ -126,6 +127,7 @@ func (p *Publisher) Status() (Status, error) {
 		Published:    published,
 		LocalVersion: local.version,
 		Pending:      local.pending,
+		Outdated:     isOutdated(published, local) && !local.pending,
 		Conflict:     isConflict(published, local),
 	}
 	if p.lastError != nil {
@@ -141,21 +143,28 @@ func (p *Publisher) PrepareForEditing() error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
-	published, err := readInfo(p.infoPath)
-	if err != nil || published == nil {
+	published, local, err := p.compareLocked()
+	if err != nil || !isOutdated(published, local) {
 		return err
-	}
-	local, err := loadState(p.database)
-	if err != nil {
-		return err
-	}
-	if published.Version == local.version {
-		return nil
 	}
 	if local.pending {
 		return &ConflictError{Published: *published}
 	}
 	return p.adopt(*published)
+}
+
+// Refresh adopts a newer published state, so colleagues who only search see
+// the editor's changes. With unpublished local changes it adopts nothing:
+// that is a conflict only a person can resolve (see Status.Conflict).
+func (p *Publisher) Refresh() (adopted bool, err error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	published, local, err := p.compareLocked()
+	if err != nil || !isOutdated(published, local) || local.pending {
+		return false, err
+	}
+	return true, p.adopt(*published)
 }
 
 // MarkChanged records that the local database has unpublished changes and
@@ -230,6 +239,19 @@ func (p *Publisher) Stop() {
 	p.stopTimerLocked()
 }
 
+// compareLocked reads the published state (nil if none) and the local one.
+func (p *Publisher) compareLocked() (*Info, localState, error) {
+	published, err := readInfo(p.infoPath)
+	if err != nil {
+		return nil, localState{}, err
+	}
+	local, err := loadState(p.database)
+	if err != nil {
+		return nil, localState{}, err
+	}
+	return published, local, nil
+}
+
 func (p *Publisher) scheduleLocked() {
 	p.stopTimerLocked()
 	p.timer = time.AfterFunc(p.delay, func() {
@@ -249,11 +271,7 @@ func (p *Publisher) stopTimerLocked() {
 func (p *Publisher) publishLocked(force bool) (err error) {
 	defer func() { p.lastError = err }()
 
-	published, err := readInfo(p.infoPath)
-	if err != nil {
-		return err
-	}
-	previous, err := loadState(p.database)
+	published, previous, err := p.compareLocked()
 	if err != nil {
 		return err
 	}

@@ -97,15 +97,17 @@ func handleOpenDocument(w http.ResponseWriter, r *http.Request) {
 	json.NewEncoder(w).Encode(map[string]bool{"opened": true})
 }
 
-// handleRunIndex triggers a manual reindex and responds with the resulting
-// status (same shape as handleIndexStatus), so the frontend can show the
-// outcome right after the user clicks "Neu indexieren".
-func handleRunIndex(database *sql.DB) http.HandlerFunc {
+// handleRunIndex adopts a newer published state, triggers a manual reindex
+// and responds with the resulting status (same shape as handleIndexStatus),
+// so the frontend can show the outcome right after the user clicks "Neu
+// indexieren" or "Ordner neu einlesen".
+func handleRunIndex(database *sql.DB, session *editSession) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
 			return
 		}
+		session.refresh()
 		index.Run(database, documentsRoot, "manual")
 		writeIndexStatus(w, database)
 	}
@@ -832,6 +834,9 @@ func main() {
 	}
 	go session.maintain()
 
+	// Adopting before the first scan means the scan only has to index files
+	// the published state doesn't know yet.
+	session.refresh()
 	if result, err := index.Run(database, documentsRoot, "startup"); err != nil {
 		log.Printf("Initiale Indexierung fehlgeschlagen: %v", err)
 	} else {
@@ -841,15 +846,17 @@ func main() {
 		)
 	}
 
-	// Picks up changes in the synced folder (new/edited/deleted files)
-	// without requiring a manual reindex or app restart. A fixed interval
-	// is simpler and more robust than filesystem-watching a cloud-synced
-	// (OneDrive Files-On-Demand) folder, which can behave unpredictably.
+	// Picks up the newest published state and changes in the synced folder
+	// (new/edited/deleted files) without requiring a manual reindex or app
+	// restart. A fixed interval is simpler and more robust than
+	// filesystem-watching a cloud-synced (OneDrive Files-On-Demand) folder,
+	// which can behave unpredictably.
 	const scheduledScanInterval = 2 * time.Minute
 	go func() {
 		ticker := time.NewTicker(scheduledScanInterval)
 		defer ticker.Stop()
 		for range ticker.C {
+			session.refresh()
 			result, err := index.Run(database, documentsRoot, "scheduled")
 			if err != nil {
 				log.Printf("Geplante Indexierung fehlgeschlagen: %v", err)
@@ -901,7 +908,7 @@ func main() {
 
 	mux.HandleFunc("/api/documents", handleListDocuments)
 	mux.HandleFunc("/api/documents/open", handleOpenDocument)
-	mux.HandleFunc("/api/index/run", handleRunIndex(database))
+	mux.HandleFunc("/api/index/run", handleRunIndex(database, session))
 	mux.HandleFunc("/api/index/status", handleIndexStatus(database))
 	mux.HandleFunc("/api/search", handleSearch(database))
 	mux.HandleFunc("/api/customers", requireEditSession(session, handleCustomers(database)))

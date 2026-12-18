@@ -59,6 +59,23 @@ func (s *editSession) end() error {
 	return s.lock.Release()
 }
 
+// refresh adopts a newer published state, unless this machine is editing:
+// during its editing session the local copy is the newest state, and
+// adopting between taking the lock and recording a change could drop it.
+func (s *editSession) refresh() {
+	lockStatus, err := s.lock.Status()
+	if err != nil {
+		log.Printf("Bearbeitungssperre konnte nicht gelesen werden: %v", err)
+		return
+	}
+	if lockStatus.Mine {
+		return
+	}
+	if _, err := s.publisher.Refresh(); err != nil {
+		log.Printf("Veroeffentlichter Stand konnte nicht uebernommen werden: %v", err)
+	}
+}
+
 // maintain renews the lock while edits keep coming in and ends the session
 // once they stop, until the process exits.
 func (s *editSession) maintain() {

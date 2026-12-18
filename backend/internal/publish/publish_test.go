@@ -243,6 +243,52 @@ func TestNeverPublishedDataIsProtected(t *testing.T) {
 	assertTags(t, anna, "Bestand")
 }
 
+func TestRefreshAdoptsNewerStateForReaders(t *testing.T) {
+	shared := t.TempDir()
+	editor := newMachine(t, shared, "anna")
+	reader := newMachine(t, shared, "ben")
+
+	if adopted, err := reader.publisher.Refresh(); err != nil || adopted {
+		t.Fatalf("Refresh ohne Veroeffentlichung = %v, %v; want false", adopted, err)
+	}
+
+	editor.addTag(t, "Einfuhr")
+	editor.mustPublish(t)
+
+	if status, _ := reader.publisher.Status(); !status.Outdated || status.Conflict {
+		t.Fatalf("Status (reader) = %+v; want outdated", status)
+	}
+	if adopted, err := reader.publisher.Refresh(); err != nil || !adopted {
+		t.Fatalf("Refresh = %v, %v; want adopted", adopted, err)
+	}
+	assertTags(t, reader, "Einfuhr")
+
+	if adopted, err := reader.publisher.Refresh(); err != nil || adopted {
+		t.Fatalf("zweites Refresh = %v, %v; want nothing to adopt", adopted, err)
+	}
+	if status, _ := reader.publisher.Status(); status.Outdated {
+		t.Fatalf("Status (reader) = %+v; want up to date", status)
+	}
+}
+
+func TestRefreshKeepsUnpublishedChanges(t *testing.T) {
+	shared := t.TempDir()
+	anna := newMachine(t, shared, "anna")
+	ben := newMachine(t, shared, "ben")
+
+	anna.addTag(t, "Einfuhr")
+	anna.mustPublish(t)
+	ben.addTag(t, "VonBen")
+
+	if adopted, err := ben.publisher.Refresh(); err != nil || adopted {
+		t.Fatalf("Refresh = %v, %v; want nothing adopted", adopted, err)
+	}
+	assertTags(t, ben, "VonBen")
+	if status, _ := ben.publisher.Status(); !status.Conflict || status.Outdated {
+		t.Fatalf("Status (ben) = %+v; want conflict, not outdated", status)
+	}
+}
+
 func TestAdoptWaitsForCompleteSync(t *testing.T) {
 	shared := t.TempDir()
 	anna := newMachine(t, shared, "anna")
