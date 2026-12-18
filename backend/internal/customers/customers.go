@@ -178,7 +178,7 @@ func uniqueFolderName(db *sql.DB, root, name string) (string, error) {
 
 const listSelect = `
 SELECT c.id, c.name, c.folder_name, c.number, c.address, c.city, c.contact, c.email, c.phone, c.notes, c.created_at,
-       (SELECT COUNT(*) FROM documents d WHERE d.customer = c.folder_name) AS document_count
+       (SELECT COUNT(*) FROM documents d WHERE d.customer = c.folder_name AND d.missing_since IS NULL) AS document_count
 FROM customers c
 `
 

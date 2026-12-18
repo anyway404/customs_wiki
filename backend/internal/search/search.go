@@ -60,7 +60,9 @@ func Query(db *sql.DB, p Params) ([]Result, error) {
 	matchQuery := buildMatchQuery(p.Text)
 
 	var fromClause, selectExtra string
-	var whereParts []string
+	// Hidden rows belong to files that are currently missing (see
+	// index.removeMissing).
+	whereParts := []string{"d.missing_since IS NULL"}
 	var args []any
 
 	if matchQuery != "" {
@@ -95,10 +97,7 @@ func Query(db *sql.DB, p Params) ([]Result, error) {
 	}
 
 	query := "SELECT d.id, d.path, d.name, d.type, d.customer, d.size, d.modified_at, d.available, d.description, " +
-		tagsSubquery + selectExtra + " " + fromClause
-	if len(whereParts) > 0 {
-		query += " WHERE " + strings.Join(whereParts, " AND ")
-	}
+		tagsSubquery + selectExtra + " " + fromClause + " WHERE " + strings.Join(whereParts, " AND ")
 	if matchQuery != "" {
 		query += " ORDER BY rank LIMIT 100"
 	} else {

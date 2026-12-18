@@ -55,6 +55,9 @@ arbeitet auf seiner lokalen Kopie.
   den aktuellen Datenstand.
 - **Konflikt:** Hat jemand anderes veröffentlicht, während lokal noch
   Änderungen offen sind, fragt ein Banner, welcher Stand gelten soll.
+- **Fehlende Dateien:** Fehlt eine Datei mit Tags, Beschreibung oder
+  Wiki-Verknüpfung (z. B. noch nicht synchronisiert), wird sie nur
+  ausgeblendet. Taucht sie wieder auf, sind alle Angaben noch da.
 
 ## Sicherung und Wiederherstellung
 
@@ -86,7 +89,7 @@ Umgebungsvariablen:
 | Variable | Wirkung |
 |---|---|
 | `CUSTOMSWIKI_ROOT` | Dokumentenordner; ohne sie und ohne `_CustomsWiki` neben der EXE gilt `C:\CustomsWiki\TestDocuments` |
-| `CUSTOMSWIKI_ADDR` | Adresse des Servers, Standard `127.0.0.1:8090` |
+| `CUSTOMSWIKI_ADDR` | Adresse des Servers, Standard `127.0.0.1:8090`; nur für einen anderen lokalen Port gedacht, im Netzwerk erreichbar machen ist nicht vorgesehen (keine Anmeldung) |
 | `CUSTOMSWIKI_NO_BROWSER` | gesetzt: Browser beim Start nicht öffnen |
 
 Entscheidungen und ihre Begründungen stehen in

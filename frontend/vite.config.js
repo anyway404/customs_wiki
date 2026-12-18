@@ -7,7 +7,14 @@ export default defineConfig({
   plugins: [react(), tailwindcss()],
   server: {
     proxy: {
-      '/api': 'http://127.0.0.1:8090',
+      // The backend only accepts requests addressed to itself (see
+      // requireOwnOrigin in backend/routes.go), so the dev proxy presents
+      // them that way.
+      '/api': {
+        target: 'http://127.0.0.1:8090',
+        changeOrigin: true,
+        headers: { origin: 'http://127.0.0.1:8090' },
+      },
     },
   },
 })

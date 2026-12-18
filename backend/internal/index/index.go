@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"customswiki/internal/documents"
@@ -17,6 +18,12 @@ import (
 // are still indexed by metadata only. Keeps a single huge file from stalling
 // or blowing up memory during a scan.
 const maxExtractSize = 25 * 1024 * 1024
+
+// mu serializes everything that brings the documents table in line with the
+// folder. Two overlapping runs would each delete what the other one just
+// added (e.g. a scheduled run that scanned before an upload removing the
+// uploaded document again), and a move must not interleave with a scan.
+var mu sync.Mutex
 
 // Result summarizes one indexing run for logging/manual-reindex feedback.
 type Result struct {
@@ -47,11 +54,15 @@ ON CONFLICT(path) DO UPDATE SET
 // Run scans root for documents, extracts text from new or changed files, and
 // upserts their metadata and extracted content into the documents table (the
 // documents_fts search index updates automatically via SQL triggers). Files
-// that disappeared from root since the last run are removed from the index.
-// A single unreadable, unsupported, or oversized file is logged and skipped
-// rather than aborting the whole run. trigger ("startup", "manual", or
-// "scheduled") is recorded with the run for the status endpoint/UI.
+// that disappeared from root since the last run are removed from the index
+// (see removeMissing). A single unreadable, unsupported, or oversized file is
+// logged and skipped rather than aborting the whole run. trigger ("startup",
+// "manual", or "scheduled") is recorded with the run for the status
+// endpoint/UI.
 func Run(db *sql.DB, root string, trigger string) (Result, error) {
+	mu.Lock()
+	defer mu.Unlock()
+
 	start := time.Now()
 	var result Result
 
@@ -77,6 +88,9 @@ func Run(db *sql.DB, root string, trigger string) (Result, error) {
 	for _, doc := range docs {
 		seen[doc.Path] = true
 
+		if err := clearMissing(db, doc.Path); err != nil {
+			log.Printf("Index: %s konnte nicht wieder eingeblendet werden: %v", doc.Path, err)
+		}
 		unchanged, err := isUnchanged(db, doc)
 		if err != nil {
 			log.Printf("Index: Status fuer %s konnte nicht geprueft werden: %v", doc.Path, err)
@@ -230,36 +244,88 @@ func isUnchanged(db *sql.DB, doc documents.Document) (bool, error) {
 	return sameFile && !newlyDownloaded, nil
 }
 
-// removeMissing deletes indexed rows whose file no longer showed up in the
-// latest scan (seen). Paths are relative to the document root, so every row
-// belongs to the current root.
+// hasUserDataSQL is true for a documents row (alias d) that carries
+// something a person entered: a description, tags or wiki links.
+const hasUserDataSQL = `(
+	(d.description IS NOT NULL AND d.description <> '') OR
+	EXISTS (SELECT 1 FROM document_tags dt WHERE dt.document_id = d.id) OR
+	EXISTS (SELECT 1 FROM wiki_article_documents ad WHERE ad.document_id = d.id)
+)`
+
+// removeMissing handles indexed rows whose file no longer showed up in the
+// latest scan (seen) and returns how many disappeared from view. Paths are
+// relative to the document root, so every row belongs to the current root.
+//
+// Rows without user data are deleted. Rows with a description, tags or wiki
+// links are only hidden (missing_since): on a colleague's PC a file can be
+// missing just because OneDrive hasn't synced it yet, and deleting the row
+// would lose that metadata, for everyone once that PC publishes. When the
+// file shows up again, clearMissing brings the row back unchanged.
 func removeMissing(db *sql.DB, seen map[string]bool) (int, error) {
-	rows, err := db.Query(`SELECT path FROM documents`)
+	rows, err := db.Query(`SELECT d.path, ` + hasUserDataSQL + ` FROM documents d WHERE d.missing_since IS NULL`)
 	if err != nil {
 		return 0, err
 	}
 	defer rows.Close()
 
-	var toDelete []string
+	var toDelete, toHide []string
 	for rows.Next() {
 		var path string
-		if err := rows.Scan(&path); err != nil {
+		var hasUserData bool
+		if err := rows.Scan(&path, &hasUserData); err != nil {
 			return 0, err
 		}
-		if !seen[path] {
+		switch {
+		case seen[path]:
+		case hasUserData:
+			toHide = append(toHide, path)
+		default:
 			toDelete = append(toDelete, path)
 		}
 	}
 	if err := rows.Err(); err != nil {
 		return 0, err
 	}
+	rows.Close()
 
+	now := formatTime(time.Now())
+	removed := 0
+	for _, path := range toHide {
+		if _, err := db.Exec(`UPDATE documents SET missing_since = ? WHERE path = ?`, now, path); err != nil {
+			return removed, err
+		}
+		removed++
+	}
 	for _, path := range toDelete {
 		if _, err := db.Exec(`DELETE FROM documents WHERE path = ?`, path); err != nil {
-			return len(toDelete), err
+			return removed, err
 		}
+		removed++
 	}
-	return len(toDelete), nil
+	return removed, nil
+}
+
+// clearMissing shows a hidden row again once its file is back.
+func clearMissing(db *sql.DB, path string) error {
+	_, err := db.Exec(`UPDATE documents SET missing_since = NULL WHERE path = ? AND missing_since IS NOT NULL`, path)
+	return err
+}
+
+// MoveToCustomer moves a document's file into another customer's folder and
+// updates its row in place, so its id, and with it the tags, description and
+// wiki links, stay attached. It returns the new relative path.
+func MoveToCustomer(db *sql.DB, root, path, customerFolder string) (string, error) {
+	mu.Lock()
+	defer mu.Unlock()
+
+	newPath, err := documents.MoveToCustomer(root, path, customerFolder)
+	if err != nil {
+		return "", err
+	}
+	if _, err := db.Exec(`UPDATE documents SET path = ?, customer = ? WHERE path = ?`, newPath, customerFolder, path); err != nil {
+		return "", fmt.Errorf("Dokument verschoben, Index konnte nicht angepasst werden: %w", err)
+	}
+	return newPath, nil
 }
 
 // MigrateAbsolutePaths rewrites documents.path values that were stored as

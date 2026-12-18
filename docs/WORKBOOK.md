@@ -3,19 +3,44 @@
 Aktueller Stand und Begründungen. Kein Verlauf: Was erledigt oder überholt ist,
 wird gelöscht. Der Verlauf steht in der Git-Historie.
 
+## Aufteilung: was wo passiert
+
+```
+customs wiki/
+├── backend/              Go-Server
+│   ├── main.go           Programmstart
+│   ├── routes.go         welche URL zu welchem Handler geht
+│   ├── handlers_*.go     die HTTP-Handler, nach Bereich getrennt
+│   ├── editing.go        Bearbeitungssitzung (Sperre + Veröffentlichen)
+│   ├── respond.go        JSON-Antwort-Helfer
+│   ├── internal/         die eigentliche Logik, ein Paket pro Thema
+│   │   ├── config, db, documents, extract, index, search
+│   │   ├── customers, tags, wiki
+│   │   └── editlock, publish
+│   └── web/              bettet den Frontend-Build in die EXE ein
+├── frontend/             React/Vite
+│   └── src/  api.js, utils/, constants/, components/<bereich>/, pages/
+├── docs/                 WORKBOOK.md, Design-Referenz
+├── build.ps1             baut alles zu release\customswiki.exe
+└── README.md
+```
+
 ## Aktueller Stand
 
 - Branch `feature/onedrive-umbau`: Umbau auf Betrieb über einen gemeinsamen
   OneDrive-/SharePoint-Ordner, Phasen 1–5 abgeschlossen.
-- In Arbeit: Aufräumen von Funktionen und Ordnerstruktur (ein Commit pro
-  Schritt, Verhalten der App bleibt gleich), danach unabhängige Prüfung von
-  Branch und `main`.
+- Aufräumen von Funktionen und Ordnerstruktur abgeschlossen.
+- Unabhängige Prüfung von Branch und `main` durchgeführt, alle Befunde
+  behoben (Entscheidungen unten).
 - Offen:
   - Test mit echtem OneDrive auf zwei Rechnern (Synchronisationszeiten,
-    Platzhalter-Dateien, Freigabe beim Schliessen des Konsolenfensters)
+    Platzhalter-Dateien, Freigabe beim Schliessen des Konsolenfensters,
+    bleibt die Änderungszeit der Dateien erhalten)
   - Pull Request `feature/onedrive-umbau` → `main`
   - `oxlint`-Warnung `set-state-in-effect` an 10 Stellen im Frontend
     (Laden im `useEffect`), eigener Aufräum-Schritt
+  - Tests fehlen noch für die HTTP-Handler (ausser Sitzung und
+    Adressprüfung), `customers`, `tags`, `wiki` und `extract`
 
 ## Betriebsmodell
 
@@ -90,6 +115,53 @@ sie deshalb und veröffentlicht sie neu.
 **Ein- und Auslesen der Ordner alle 2 Minuten statt Dateiüberwachung.**
 Dateiüberwachung verhält sich in OneDrive-Ordnern mit Dateien bei Bedarf
 unzuverlässig.
+
+**Der lokale Stand gilt erst als veröffentlicht, wenn alles auf OneDrive
+liegt.** Die neue Version wird in die Snapshot-Kopie geschrieben, die lokale
+Datenbank erst nach `veroeffentlichung.json` angepasst. Wird die App beim
+Veröffentlichen beendet (Konsolenfenster zu, Absturz), bleiben die
+Änderungen offen und werden beim nächsten Start veröffentlicht, statt vom
+älteren Stand überschrieben zu werden.
+
+**Fehlende Dateien mit Tags, Beschreibung oder Wiki-Verknüpfung werden
+ausgeblendet, nicht gelöscht** (`documents.missing_since`). Auf einem Rechner
+kann eine Datei nur fehlen, weil OneDrive sie noch nicht synchronisiert hat.
+Löschen würde die Angaben verlieren, und sobald dieser Rechner
+veröffentlicht, für alle. Taucht die Datei wieder auf, ist der Eintrag mit
+allen Angaben zurück. Einträge ohne solche Angaben werden wie bisher
+gelöscht. Folge: Eine neue Datei am selben Pfad übernimmt die Angaben einer
+früher gelöschten. Ausgeblendete Einträge bleiben in der Datenbank, das ist
+bei 2–5 Dokumenten pro Tag vernachlässigbar.
+
+**Indexläufe und Verschieben nacheinander** (Sperre im Paket `index`).
+Überlappende Läufe hätten gegenseitig frisch Hinzugefügtes wieder entfernt,
+z. B. ein gerade hochgeladenes Dokument. Beim Verschieben zu einem anderen
+Kunden wird der Eintrag mitverschoben statt neu angelegt, damit Id,
+Tags und Wiki-Verknüpfungen bleiben.
+
+**Eine Bearbeitungssitzung nach der anderen** (`editSession.mu`). Eine
+Änderung (Sperre holen, speichern, vormerken), das Übernehmen eines neueren
+Stands, die Konfliktlösung und das Beenden der Sitzung laufen nie
+gleichzeitig, sonst könnte eine Übernahme eine gerade gespeicherte Änderung
+überschreiben. Scheitert das Veröffentlichen beim Beenden nach Leerlauf,
+wird die Sperre weiter erneuert, damit niemand von einem Stand ohne diese
+Änderungen weiterarbeitet. Verwerfen ist nur bei einem Konflikt möglich.
+
+**Nur Anfragen an die eigene Adresse.** Der Server lauscht nur auf diesem
+Rechner, aber jede im Browser offene Webseite könnte ihn aufrufen und z. B.
+einen manipulierten Stand für alle wiederherstellen. Er nimmt deshalb nur
+Anfragen an `127.0.0.1:<port>` bzw. `localhost:<port>` an, ändernde nur von
+der eigenen Seite (`Origin`). Der Vite-Entwicklungsserver gibt seine
+Weiterleitungen entsprechend aus. Ein Betrieb im Netzwerk
+(`CUSTOMSWIKI_ADDR=0.0.0.0:...`) ist bewusst nicht vorgesehen.
+
+**Dokumente über die Windows-Shell öffnen, nicht über `cmd /C start`.** `cmd`
+hätte Zeichen wie `&` in Dateinamen als weitere Befehle ausgeführt. Geöffnet
+wird nur eine vorhandene Datei im Dokumentenordner.
+
+**Keine Programm- und Hilfsdateien im Index.** `customswiki.exe` liegt im
+Dokumentenordner; dazu kommen Office-Sperrdateien (`~$...`), `*.tmp`,
+`*.part`, `desktop.ini` und `Thumbs.db`.
 
 ## Arbeitsweise
 

@@ -144,7 +144,7 @@ func AssignToDocument(db *sql.DB, documentID int64, tagIDs []int64) error {
 // currently carry it.
 func List(db *sql.DB) ([]Tag, error) {
 	rows, err := db.Query(`
-		SELECT t.id, t.name, (SELECT COUNT(*) FROM document_tags dt WHERE dt.tag_id = t.id) AS document_count
+		SELECT t.id, t.name, (SELECT COUNT(*) FROM document_tags dt JOIN documents d ON d.id = dt.document_id WHERE dt.tag_id = t.id AND d.missing_since IS NULL) AS document_count
 		FROM tags t
 		ORDER BY t.name
 	`)

@@ -48,7 +48,7 @@ var (
 
 const listSelect = `
 	SELECT a.id, a.title, a.category, a.content, a.created_at, a.updated_at,
-	       (SELECT COUNT(*) FROM wiki_article_documents ad WHERE ad.article_id = a.id) AS document_count
+	       (SELECT COUNT(*) FROM wiki_article_documents ad JOIN documents d ON d.id = ad.document_id WHERE ad.article_id = a.id AND d.missing_since IS NULL) AS document_count
 	FROM wiki_articles a
 `
 
@@ -196,7 +196,7 @@ const linkedDocumentsSelect = `
 	       ) AS tags_concat
 	FROM wiki_article_documents ad
 	JOIN documents d ON d.id = ad.document_id
-	WHERE ad.article_id = ?
+	WHERE ad.article_id = ? AND d.missing_since IS NULL
 	ORDER BY d.modified_at DESC
 `
 

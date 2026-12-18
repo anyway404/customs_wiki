@@ -58,6 +58,9 @@ func (m *machine) tags(t *testing.T) []string {
 		rows.Scan(&name)
 		names = append(names, name)
 	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
 	return names
 }
 
@@ -204,6 +207,22 @@ func TestResolveConflictByDiscarding(t *testing.T) {
 	if status, _ := anna.publisher.Status(); status.Conflict || status.Pending {
 		t.Fatalf("Status (anna) = %+v; want clean", status)
 	}
+}
+
+// Discarding is a conflict resolution; outside a conflict it would only
+// throw away unpublished work.
+func TestDiscardRequiresConflict(t *testing.T) {
+	shared := t.TempDir()
+	anna := newMachine(t, shared, "anna")
+
+	anna.addTag(t, "Einfuhr")
+	anna.mustPublish(t)
+	anna.addTag(t, "Unveroeffentlicht")
+
+	if err := anna.publisher.DiscardLocalChanges(); !errors.Is(err, ErrNoConflict) {
+		t.Fatalf("DiscardLocalChanges = %v; want ErrNoConflict", err)
+	}
+	assertTags(t, anna, "Einfuhr", "Unveroeffentlicht")
 }
 
 func TestResolveConflictByForcing(t *testing.T) {
@@ -370,6 +389,54 @@ func TestAdoptWaitsForCompleteSync(t *testing.T) {
 		t.Fatalf("PrepareForEditing = %v; want ErrNotSynced", err)
 	}
 	assertTags(t, ben)
+}
+
+// The app can be killed at any point while publishing (console window
+// closed, crash). Until the new snapshot is announced, the local copy must
+// still count as unpublished, or the next start would adopt the older
+// published state over it. publishLocked guarantees this by changing the
+// local state only after the announcement; this test covers the last step
+// failing while the new snapshot already lies in the shared folder.
+func TestInterruptedPublishKeepsChangesPending(t *testing.T) {
+	shared := t.TempDir()
+	anna := newMachine(t, shared, "anna")
+	anna.addTag(t, "Einfuhr")
+	anna.mustPublish(t)
+	before, err := loadState(anna.db)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// The snapshot reaches the shared folder, announcing it fails: the
+	// state at the moment of an interruption just before the end.
+	infoPath := filepath.Join(shared, InfoFileName)
+	if err := os.Remove(infoPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(infoPath, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	anna.addTag(t, "Export")
+	if err := anna.publisher.Publish(false); err == nil {
+		t.Fatal("Publish: want error")
+	}
+
+	state, err := loadState(anna.db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !state.pending || state.version != before.version {
+		t.Fatalf("state = %+v; want pending on version %q", state, before.version)
+	}
+
+	// Once the folder is writable again, the changes are published.
+	if err := os.Remove(infoPath); err != nil {
+		t.Fatal(err)
+	}
+	ben := newMachine(t, shared, "ben")
+	anna.mustPublish(t)
+	ben.mustPrepare(t)
+	assertTags(t, ben, "Einfuhr", "Export")
 }
 
 func TestFailedPublishKeepsChangesPending(t *testing.T) {

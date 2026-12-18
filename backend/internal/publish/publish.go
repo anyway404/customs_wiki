@@ -48,6 +48,11 @@ var ErrNotSynced = errors.New("Der veroeffentlichte Stand ist noch nicht vollsta
 // ErrNothingPublished is returned when adopting while nothing was published.
 var ErrNothingPublished = errors.New("Es wurde noch kein Stand veroeffentlicht")
 
+// ErrNoConflict is returned when discarding local changes without a
+// conflict: outside a conflict there is nothing to choose between, and
+// discarding would only throw away unpublished work.
+var ErrNoConflict = errors.New("Es besteht kein Konflikt, lokale Aenderungen werden nicht verworfen")
+
 // ErrNotASnapshot is returned when a file to restore is not a database
 // published by this app.
 var ErrNotASnapshot = errors.New("Die Datei ist keine veroeffentlichte Customs-Wiki-Datenbank (customswiki.db aus dem Ordner _CustomsWiki)")
@@ -222,16 +227,20 @@ func (p *Publisher) Publish(force bool) error {
 
 // DiscardLocalChanges replaces the local database with the published one,
 // dropping unpublished local changes (the other way to resolve a conflict).
+// Without a conflict it fails with ErrNoConflict.
 func (p *Publisher) DiscardLocalChanges() error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
-	published, err := readInfo(p.infoPath)
+	published, local, err := p.compareLocked()
 	if err != nil {
 		return err
 	}
 	if published == nil {
 		return ErrNothingPublished
+	}
+	if !isConflict(published, local) {
+		return ErrNoConflict
 	}
 	p.stopTimerLocked()
 	return p.adopt(*published)
@@ -334,17 +343,15 @@ func (p *Publisher) publishLocked(force bool) (err error) {
 
 	info := Info{Version: newVersion(), PublishedAt: p.now(), User: p.user, Machine: p.machine}
 
-	// The snapshot must already carry its new version, so the local state
-	// is updated first and restored if anything below fails.
+	// The local state only changes once the snapshot is announced. If the
+	// app fails or is killed before that (e.g. the console window is
+	// closed during publishing), the changes stay pending and are published
+	// on the next start instead of being replaced by the older state.
+	if err := p.writeSnapshot(info); err != nil {
+		return fmt.Errorf("Veroeffentlichen fehlgeschlagen: %w", err)
+	}
 	if err := saveState(p.database, localState{version: info.Version}); err != nil {
 		return err
-	}
-	if err := p.writeSnapshot(info); err != nil {
-		previous.pending = true
-		if restoreErr := saveState(p.database, previous); restoreErr != nil {
-			log.Printf("Veroeffentlichungsstand konnte nicht zurueckgesetzt werden: %v", restoreErr)
-		}
-		return fmt.Errorf("Veroeffentlichen fehlgeschlagen: %w", err)
 	}
 
 	p.stopTimerLocked()
@@ -364,10 +371,29 @@ func (p *Publisher) writeSnapshot(info Info) error {
 	if _, err := p.database.Exec("VACUUM INTO ?", snapshot); err != nil {
 		return fmt.Errorf("Datenbank-Snapshot: %w", err)
 	}
+	if err := stampVersion(snapshot, info.Version); err != nil {
+		return fmt.Errorf("Datenbank-Snapshot: %w", err)
+	}
 	if err := copyFileAtomic(snapshot, p.dbPath); err != nil {
 		return fmt.Errorf("Datenbank auf OneDrive ablegen: %w", err)
 	}
 	return writeInfo(p.infoPath, info)
+}
+
+// stampVersion records in the snapshot the version it is published as, so
+// adopters can verify it (see verifySnapshotVersion). It deliberately skips
+// db.OpenAt: the snapshot keeps its plain rollback journal, so closing it
+// leaves everything in the single file that is copied to OneDrive.
+func stampVersion(path, version string) error {
+	snapshot, err := sql.Open("sqlite", path)
+	if err != nil {
+		return err
+	}
+	if err := saveState(snapshot, localState{version: version}); err != nil {
+		snapshot.Close()
+		return err
+	}
+	return snapshot.Close()
 }
 
 // adopt replaces the local database's contents with the published snapshot.

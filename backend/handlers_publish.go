@@ -1,7 +1,6 @@
 package main
 
 import (
-	"log"
 	"net/http"
 )
 
@@ -17,23 +16,17 @@ func handlePublishStatus(session *editSession) http.HandlerFunc {
 }
 
 // handlePublishForce publishes the local state even though someone else
-// published in the meantime (conflict resolution: "my state wins"). It needs
-// the edit lock, so it can't overwrite a colleague who is editing right now.
+// published in the meantime (see editSession.forcePublish).
 func handlePublishForce(session *editSession) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
 			return
 		}
-		if err := session.lock.Acquire(); err != nil {
+		if err := session.forcePublish(); err != nil {
 			writeJSONError(w, editErrorStatus(err), err.Error())
 			return
 		}
-		if err := session.publisher.Publish(true); err != nil {
-			writeJSONError(w, editErrorStatus(err), err.Error())
-			return
-		}
-		log.Printf("Konflikt aufgeloest: lokaler Stand trotzdem veroeffentlicht")
 		writePublishStatus(w, session)
 	}
 }
@@ -46,11 +39,10 @@ func handlePublishDiscard(session *editSession) http.HandlerFunc {
 			http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
 			return
 		}
-		if err := session.publisher.DiscardLocalChanges(); err != nil {
+		if err := session.discard(); err != nil {
 			writeJSONError(w, editErrorStatus(err), err.Error())
 			return
 		}
-		log.Printf("Konflikt aufgeloest: lokale Aenderungen verworfen, veroeffentlichter Stand uebernommen")
 		writePublishStatus(w, session)
 	}
 }
@@ -61,7 +53,6 @@ const maxRestoreSize = 1 << 30
 
 // handlePublishRestore makes an uploaded earlier version of the published
 // database the current state for everyone (see publish.Publisher.Restore).
-// Like any edit it needs the edit lock.
 func handlePublishRestore(session *editSession) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
@@ -77,11 +68,7 @@ func handlePublishRestore(session *editSession) http.HandlerFunc {
 		}
 		defer file.Close()
 
-		if err := session.lock.Acquire(); err != nil {
-			writeJSONError(w, editErrorStatus(err), err.Error())
-			return
-		}
-		if err := session.publisher.Restore(file); err != nil {
+		if err := session.restore(file); err != nil {
 			writeJSONError(w, editErrorStatus(err), err.Error())
 			return
 		}

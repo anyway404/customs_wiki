@@ -1,7 +1,6 @@
 package main
 
 import (
-	"log"
 	"net/http"
 )
 
@@ -33,13 +32,7 @@ func handleEditLockTakeOver(session *editSession) http.HandlerFunc {
 			http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
 			return
 		}
-		if err := session.lock.TakeOver(); err != nil {
-			writeJSONError(w, http.StatusInternalServerError, err.Error())
-			return
-		}
-		log.Printf("Bearbeitungssperre im Notfall uebernommen")
-
-		if err := session.publisher.PrepareForEditing(); err != nil {
+		if err := session.takeOver(); err != nil {
 			writeJSONError(w, editErrorStatus(err), err.Error())
 			return
 		}

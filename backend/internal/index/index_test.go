@@ -135,6 +135,109 @@ func TestIsUnchangedAvailability(t *testing.T) {
 	}
 }
 
+func tagDocument(t *testing.T, database *sql.DB, path, tag string) {
+	t.Helper()
+	if _, err := database.Exec(`INSERT OR IGNORE INTO tags (name) VALUES (?)`, tag); err != nil {
+		t.Fatal(err)
+	}
+	_, err := database.Exec(`INSERT INTO document_tags (document_id, tag_id)
+		SELECT d.id, t.id FROM documents d, tags t WHERE d.path = ? AND t.name = ?`, path, tag)
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func documentID(t *testing.T, database *sql.DB, path string) (id int64, hidden bool) {
+	t.Helper()
+	var missingSince sql.NullString
+	if err := database.QueryRow(`SELECT id, missing_since FROM documents WHERE path = ?`, path).Scan(&id, &missingSince); err != nil {
+		t.Fatalf("%s nicht im Index: %v", path, err)
+	}
+	return id, missingSince.Valid
+}
+
+// A file can be missing on a colleague's PC just because OneDrive hasn't
+// synced it yet. Its tags must survive, so the row is only hidden, and it
+// comes back unchanged with the file.
+func TestMissingFileWithUserDataIsHiddenNotDeleted(t *testing.T) {
+	database := openTestDB(t)
+	root := filepath.Join(t.TempDir(), "TestDocuments")
+	writeFile(t, filepath.Join(root, "Kunde", "getaggt.txt"), "a")
+	writeFile(t, filepath.Join(root, "Kunde", "ohne.txt"), "b")
+	writeFile(t, filepath.Join(root, "Kunde", "bleibt.txt"), "c")
+
+	if _, err := Run(database, root, "test"); err != nil {
+		t.Fatal(err)
+	}
+	tagDocument(t, database, "Kunde/getaggt.txt", "Einfuhr")
+	id, _ := documentID(t, database, "Kunde/getaggt.txt")
+
+	os.Remove(filepath.Join(root, "Kunde", "getaggt.txt"))
+	os.Remove(filepath.Join(root, "Kunde", "ohne.txt"))
+	result, err := Run(database, root, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Deleted != 2 {
+		t.Errorf("Deleted = %d; want 2", result.Deleted)
+	}
+	if _, hidden := documentID(t, database, "Kunde/getaggt.txt"); !hidden {
+		t.Error("getaggtes Dokument: want hidden")
+	}
+	var count int
+	database.QueryRow(`SELECT COUNT(*) FROM documents WHERE path = 'Kunde/ohne.txt'`).Scan(&count)
+	if count != 0 {
+		t.Error("Dokument ohne Benutzerdaten: want deleted")
+	}
+
+	// A second run must not count the hidden row again.
+	if result, _ := Run(database, root, "test"); result.Deleted != 0 {
+		t.Errorf("zweiter Lauf: Deleted = %d; want 0", result.Deleted)
+	}
+
+	writeFile(t, filepath.Join(root, "Kunde", "getaggt.txt"), "a")
+	if _, err := Run(database, root, "test"); err != nil {
+		t.Fatal(err)
+	}
+	gotID, hidden := documentID(t, database, "Kunde/getaggt.txt")
+	if hidden || gotID != id {
+		t.Errorf("zurueck: id %d, hidden %v; want id %d, sichtbar", gotID, hidden, id)
+	}
+	if got := tagsOf(t, database, "Kunde/getaggt.txt"); len(got) != 1 || got[0] != "Einfuhr" {
+		t.Errorf("Tags = %v; want [Einfuhr]", got)
+	}
+}
+
+func TestMoveToCustomerKeepsRow(t *testing.T) {
+	database := openTestDB(t)
+	root := filepath.Join(t.TempDir(), "TestDocuments")
+	writeFile(t, filepath.Join(root, "Alt AG", "vertrag.txt"), "x")
+	os.MkdirAll(filepath.Join(root, "Neu AG"), 0o755)
+	if _, err := Run(database, root, "test"); err != nil {
+		t.Fatal(err)
+	}
+	tagDocument(t, database, "Alt AG/vertrag.txt", "Vertrag")
+	id, _ := documentID(t, database, "Alt AG/vertrag.txt")
+
+	newPath, err := MoveToCustomer(database, root, "Alt AG/vertrag.txt", "Neu AG")
+	if err != nil || newPath != "Neu AG/vertrag.txt" {
+		t.Fatalf("MoveToCustomer = %q, %v", newPath, err)
+	}
+	if _, err := Run(database, root, "test"); err != nil {
+		t.Fatal(err)
+	}
+
+	gotID, hidden := documentID(t, database, newPath)
+	var customer string
+	database.QueryRow(`SELECT customer FROM documents WHERE id = ?`, gotID).Scan(&customer)
+	if gotID != id || hidden || customer != "Neu AG" {
+		t.Errorf("nach Verschieben: id %d, hidden %v, Kunde %q; want id %d, sichtbar, Neu AG", gotID, hidden, customer, id)
+	}
+	if got := tagsOf(t, database, newPath); len(got) != 1 || got[0] != "Vertrag" {
+		t.Errorf("Tags = %v; want [Vertrag]", got)
+	}
+}
+
 // An unreachable root (OneDrive not started) must not wipe the index.
 func TestRunKeepsIndexWhenRootMissing(t *testing.T) {
 	database := openTestDB(t)

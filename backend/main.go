@@ -83,16 +83,16 @@ func main() {
 	}
 	go runScheduledScans(database, session)
 
-	router, err := newRouter(database, session, dbPath, appDir)
-	if err != nil {
-		log.Fatalf("Eingebettetes Frontend konnte nicht geladen werden: %v", err)
-	}
-
 	addr := "127.0.0.1:8090"
 	if override := os.Getenv("CUSTOMSWIKI_ADDR"); override != "" {
 		addr = override
 	}
 	url := "http://" + addr
+
+	router, err := newRouter(database, session, addr, dbPath, appDir)
+	if err != nil {
+		log.Fatalf("Eingebettetes Frontend konnte nicht geladen werden: %v", err)
+	}
 
 	if os.Getenv("CUSTOMSWIKI_NO_BROWSER") == "" {
 		go func() {

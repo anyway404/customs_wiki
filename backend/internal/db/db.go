@@ -73,6 +73,12 @@ func OpenAt(path string) (*sql.DB, error) {
 		database.Close()
 		return nil, fmt.Errorf("db ensure column: %w", err)
 	}
+	// Set while a document with tags, description or wiki links is missing
+	// from the folder (see index.removeMissing); NULL for present files.
+	if err := ensureColumn(database, "documents", "missing_since", "DATETIME"); err != nil {
+		database.Close()
+		return nil, fmt.Errorf("db ensure column: %w", err)
+	}
 
 	return database, nil
 }

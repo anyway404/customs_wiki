@@ -3,7 +3,9 @@ package main
 import (
 	"database/sql"
 	"io/fs"
+	"net"
 	"net/http"
+	"net/url"
 	"path/filepath"
 	"strings"
 
@@ -11,14 +13,14 @@ import (
 	"customswiki/web"
 )
 
-// newRouter wires every API route and the embedded frontend. Routes that
-// change shared data run inside an editing session (requireEditSession).
-func newRouter(database *sql.DB, session *editSession, dbPath, appDir string) (http.Handler, error) {
+// newRouter wires every API route and the embedded frontend for a server
+// listening on addr. Routes that change shared data run inside an editing
+// session (requireEditSession).
+func newRouter(database *sql.DB, session *editSession, addr, dbPath, appDir string) (http.Handler, error) {
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("/api/health", handleHealth(dbPath, appDir))
 
-	mux.HandleFunc("/api/documents", handleListDocuments)
 	mux.HandleFunc("/api/documents/open", handleOpenDocument)
 	mux.HandleFunc("/api/index/run", handleRunIndex(database, session))
 	mux.HandleFunc("/api/index/status", handleIndexStatus(database))
@@ -50,7 +52,37 @@ func newRouter(database *sql.DB, session *editSession, dbPath, appDir string) (h
 	}
 	mux.Handle("/", spaHandler(frontendFS))
 
-	return mux, nil
+	return requireOwnOrigin(addr, mux), nil
+}
+
+// requireOwnOrigin only lets requests through that address the app itself.
+// The server listens on this PC only, but any website open in the browser
+// could still send requests to it: changing requests from another page
+// (cross-site request forgery) and, via a domain that resolves to
+// 127.0.0.1, even reading ones (DNS rebinding). The browser always reports
+// the page a request comes from (Origin) and the address it went to (Host),
+// and a foreign page can't fake either.
+func requireOwnOrigin(addr string, next http.Handler) http.Handler {
+	allowedHosts := map[string]bool{addr: true}
+	if host, port, err := net.SplitHostPort(addr); err == nil && host == "127.0.0.1" {
+		allowedHosts["localhost:"+port] = true
+	}
+
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !allowedHosts[r.Host] {
+			writeJSONError(w, http.StatusForbidden, "Unerwartete Adresse: "+r.Host)
+			return
+		}
+		// Requests without Origin don't come from a web page's script.
+		if origin := r.Header.Get("Origin"); origin != "" && r.Method != http.MethodGet && r.Method != http.MethodHead {
+			originURL, err := url.Parse(origin)
+			if err != nil || !allowedHosts[originURL.Host] {
+				writeJSONError(w, http.StatusForbidden, "Anfrage von fremder Seite abgelehnt")
+				return
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // handleHealth reports the program version and where this instance keeps

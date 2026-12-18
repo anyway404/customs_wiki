@@ -35,6 +35,25 @@ var extensionTypes = map[string]string{
 	".eml":  "email",
 }
 
+// isIgnoredFile reports files in the document folder that are never
+// documents: the app itself (customswiki.exe lies in the shared folder),
+// temporary and lock files of Office, OneDrive and this app, and Windows
+// folder metadata.
+func isIgnoredFile(name string) bool {
+	lower := strings.ToLower(name)
+	switch {
+	case strings.HasPrefix(lower, "~$"):
+		return true
+	case lower == "desktop.ini", lower == "thumbs.db":
+		return true
+	}
+	switch filepath.Ext(lower) {
+	case ".exe", ".tmp", ".part":
+		return true
+	}
+	return false
+}
+
 func documentType(ext string) string {
 	if t, ok := extensionTypes[strings.ToLower(ext)]; ok {
 		return t
@@ -82,6 +101,9 @@ func ScanFolder(root string) ([]Document, error) {
 			if (d.Name() == config.AppFolderName || d.Name() == legacyBackupFolderName) && filepath.Dir(path) == filepath.Clean(root) {
 				return filepath.SkipDir
 			}
+			return nil
+		}
+		if isIgnoredFile(d.Name()) {
 			return nil
 		}
 

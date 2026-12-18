@@ -3,6 +3,7 @@ package main
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"log"
 	"net/http"
 	"path/filepath"
@@ -13,31 +14,6 @@ import (
 	"customswiki/internal/index"
 	"customswiki/internal/tags"
 )
-
-type documentsResponse struct {
-	Root      string               `json:"root"`
-	Documents []documents.Document `json:"documents"`
-	Error     string               `json:"error,omitempty"`
-}
-
-func handleListDocuments(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
-		return
-	}
-
-	docs, err := documents.ScanFolder(documentsRoot)
-	resp := documentsResponse{Root: documentsRoot, Documents: docs}
-	status := http.StatusOK
-	if err != nil {
-		resp.Error = err.Error()
-		status = http.StatusInternalServerError
-	}
-	if docs == nil {
-		resp.Documents = []documents.Document{}
-	}
-	writeJSON(w, status, resp)
-}
 
 func handleOpenDocument(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
@@ -70,7 +46,15 @@ func handleUploadDocument(database *sql.DB) http.HandlerFunc {
 			return
 		}
 
+		// The file limit plus room for the other form fields; larger requests
+		// are refused before they end up in temporary files.
+		r.Body = http.MaxBytesReader(w, r.Body, documents.MaxUploadSize+1<<20)
 		if err := r.ParseMultipartForm(10 << 20); err != nil {
+			var tooLarge *http.MaxBytesError
+			if errors.As(err, &tooLarge) {
+				writeJSONError(w, http.StatusBadRequest, documents.ErrFileTooLarge.Error())
+				return
+			}
 			writeJSONError(w, http.StatusBadRequest, "Ungueltige Anfrage: "+err.Error())
 			return
 		}
@@ -158,7 +142,7 @@ func splitTagsInput(raw string) []string {
 
 // handleDocumentByID edits an already-indexed document's customer
 // assignment, tags, and description. Reassigning the customer actually
-// moves the file on disk (see documents.MoveToCustomer) — a document's
+// moves the file on disk (see index.MoveToCustomer) — a document's
 // customer is derived from its folder at scan time, so a database-only
 // change would be silently undone by the next reindex.
 func handleDocumentByID(database *sql.DB) http.HandlerFunc {
@@ -195,7 +179,9 @@ func handleDocumentByID(database *sql.DB) http.HandlerFunc {
 
 		targetPath := currentPath
 		if body.Customer != "" && body.Customer != currentCustomer {
-			newPath, err := documents.MoveToCustomer(documentsRoot, currentPath, body.Customer)
+			// Moves the row along with the file, so the id and everything
+			// attached to it (tags, description, wiki links) stays.
+			newPath, err := index.MoveToCustomer(database, documentsRoot, currentPath, body.Customer)
 			if err != nil {
 				status := http.StatusInternalServerError
 				switch err {
@@ -208,16 +194,9 @@ func handleDocumentByID(database *sql.DB) http.HandlerFunc {
 				return
 			}
 			targetPath = newPath
-			index.Run(database, documentsRoot, "edit")
 		}
 
-		var documentID int64
-		if err := database.QueryRow(`SELECT id FROM documents WHERE path = ?`, targetPath).Scan(&documentID); err != nil {
-			writeJSONError(w, http.StatusInternalServerError, "Dokument nach dem Speichern nicht gefunden: "+err.Error())
-			return
-		}
-
-		if _, err := database.Exec(`UPDATE documents SET description = ? WHERE id = ?`, body.Description, documentID); err != nil {
+		if _, err := database.Exec(`UPDATE documents SET description = ? WHERE id = ?`, body.Description, id); err != nil {
 			writeJSONError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
@@ -227,11 +206,11 @@ func handleDocumentByID(database *sql.DB) http.HandlerFunc {
 			writeJSONError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
-		if err := tags.AssignToDocument(database, documentID, tagIDs); err != nil {
+		if err := tags.AssignToDocument(database, id, tagIDs); err != nil {
 			writeJSONError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
 
-		writeJSON(w, http.StatusOK, map[string]any{"id": documentID, "path": targetPath})
+		writeJSON(w, http.StatusOK, map[string]any{"id": id, "path": targetPath})
 	}
 }

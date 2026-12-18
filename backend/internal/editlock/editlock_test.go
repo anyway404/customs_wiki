@@ -146,6 +146,28 @@ func TestRenewUnlessIdle(t *testing.T) {
 	mustAcquire(t, ben)
 }
 
+// While the session can't end because publishing fails, Renew keeps the
+// lock valid without resetting the idle time; it never touches a lock held
+// by someone else.
+func TestRenewKeepsLockWithoutActivity(t *testing.T) {
+	anna, ben, clock := twoMachines(t)
+
+	mustAcquire(t, anna)
+	for range 3 {
+		clock.advance(StaleAfter - time.Minute)
+		if err := anna.Renew(); err != nil {
+			t.Fatal(err)
+		}
+		if err := ben.Renew(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	assertHeldBy(t, ben.Acquire(), "anna")
+	if idle, err := anna.RenewUnlessIdle(15 * time.Minute); err != nil || !idle {
+		t.Fatalf("RenewUnlessIdle = %v, %v; want idle (Renew is no activity)", idle, err)
+	}
+}
+
 func TestRenewUnlessIdleIgnoresOtherHolder(t *testing.T) {
 	anna, ben, _ := twoMachines(t)
 

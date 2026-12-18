@@ -170,6 +170,20 @@ func (m *Manager) RenewUnlessIdle(idleAfter time.Duration) (idle bool, err error
 	return false, m.write(holder.AcquiredAt)
 }
 
+// Renew keeps this machine's lock valid without counting as edit activity,
+// e.g. while the session can't end yet because publishing fails. A lock
+// held by someone else (or none) is left untouched.
+func (m *Manager) Renew() error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	holder, err := m.readValid()
+	if err != nil || holder == nil || !holder.isSameOwner(m.self) {
+		return err
+	}
+	return m.write(holder.AcquiredAt)
+}
+
 // readValid returns the holder of a valid lock, or nil if there is no lock
 // file or the lock has expired. An unreadable or half-synced file counts as
 // no lock: refusing all edits because of a broken coordination file would be
