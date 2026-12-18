@@ -1,4 +1,4 @@
-import SearchResultCard from "../search/SearchResultCard";
+import SearchResultCard from "./SearchResultCard";
 
 const typeFilters = [
   { value: "pdf", label: "PDF" },

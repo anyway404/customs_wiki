@@ -3,10 +3,10 @@ import { useOutletContext } from "react-router-dom";
 import { apiGet, openDocument } from "../api";
 import CustomerOverview from "../components/home/CustomerOverview";
 import FeatureCards from "../components/home/FeatureCards";
-import FilterPanel from "../components/home/FilterPanel";
 import Hero from "../components/home/Hero";
 import QuickAccess from "../components/home/QuickAccess";
-import SearchResults from "../components/home/SearchResults";
+import FilterPanel from "../components/search/FilterPanel";
+import SearchResults from "../components/search/SearchResults";
 
 export default function Home() {
   const { searchQuery, setSearchQuery } = useOutletContext();
