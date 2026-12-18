@@ -1,7 +1,7 @@
 import { ArrowLeft } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
-import { wikiCategories } from "../data/mockWiki";
+import { wikiCategories } from "../constants/wikiCategories";
 
 export default function WikiEditor() {
   const { articleId } = useParams();

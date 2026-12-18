@@ -2,7 +2,7 @@ import { AlertTriangle, Plus, Search } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import ArticleCard from "../components/wiki/ArticleCard";
-import { wikiCategories } from "../data/mockWiki";
+import { wikiCategories } from "../constants/wikiCategories";
 
 export default function Wiki() {
   const [articles, setArticles] = useState([]);
